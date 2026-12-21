@@ -9,7 +9,8 @@ from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
-INTERVAL=max(120,int(os.getenv("CYCLE_INTERVAL_SECONDS","600")))
+INTERVAL=max(300,int(os.getenv("CYCLE_INTERVAL_SECONDS","1800")))
+MAX_MARKETS_PER_CYCLE=max(1,min(8,int(os.getenv("MAX_MARKETS_PER_CYCLE","3"))))
 KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
 STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","100"))
 MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
@@ -66,7 +67,7 @@ Analyze this Kalshi binary event market. Return ONLY valid JSON with keys probab
 Be conservative. Market title/rules can be ambiguous. General model knowledge is not live evidence. If the outcome depends on current/future facts you cannot verify, reduce confidence. Never fabricate citations, data, or research.
 Market data: {json.dumps(payload,default=str)}"""
  try:
-  resp=await client.responses.create(model=MODEL,input=prompt)
+  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=250)
   raw=resp.output_text.strip()
   if raw.startswith("```"): raw=raw.strip("``").replace("json","",1).strip()
   obj=json.loads(raw)
@@ -192,7 +193,7 @@ def status():
  exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
  settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
  c.close()
- return {"status":running,"config":{"interval_seconds":INTERVAL,"model":MODEL,"paper_only":True,"starting_bankroll":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"minimum_edge":MIN_EDGE,"minimum_24h_volume":MIN_VOLUME},"team":TEAM,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_pnl":round(settled[1],2),"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"config":{"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"minimum_edge":MIN_EDGE,"minimum_24h_volume":MIN_VOLUME},"team":TEAM,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_pnl":round(settled[1],2),"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kalshi Paper Lab</title><style>body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.good{color:#76d7a5}</style></head><body><h1>Kalshi Multi-Agent Paper Trading Lab</h1><p class="muted">Public market data · independent AI estimates · simulated trades only · no real orders</p><div class="grid" id="stats"></div><h2>Paper trades</h2><div id="trades"></div><h2>Agent activity</h2><div id="events"></div><script>async function refresh(){try{let d=await(await fetch('/api/status')).json(),s=d.status,p=d.paper;document.getElementById('stats').innerHTML=[['State',s.state],['Cycle',s.cycle],['Markets fetched',s.markets_seen],['Paper positions',p.trades.filter(t=>t.status==='open').length],['Open exposure','$'+p.open_exposure],['Realized P&L','$'+p.realized_pnl],['Settled trades',p.settled_count],['Last cycle',s.last_cycle||'Not completed']].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>'<div class="card"><b>'+t.ticker+' · '+t.side.toUpperCase()+'</b><p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+' · '+t.status+(t.status==='settled'?' · P&L $'+t.pnl:'')+'</p></div>').join(''):'<p class="muted">No simulated trades yet. The system will only trade when its filters pass.</p>';document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2)+'</pre></div>').join('')}catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e}}refresh();setInterval(refresh,10000)</script></body></html>"""
