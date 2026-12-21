@@ -67,17 +67,28 @@ Market data: {json.dumps(payload,default=str)}"""
 async def settle_open_trades(markets):
  by_ticker={m.get("ticker"):m for m in markets}
  c=db(); rows=c.execute("SELECT * FROM paper_trades WHERE status='open'").fetchall()
- for t in rows:
-  m=by_ticker.get(t["ticker"])
-  if not m: continue
-  result=str(m.get("result") or "").lower()
-  if result not in ("yes","no"): continue
-  won=(result==t["side"])
-  payout=float(t["contracts"]) if won else 0.0
-  pnl=round(payout-float(t["entry_cost"]),4)
-  c.execute("UPDATE paper_trades SET status='settled',settled_at=?,result=?,pnl=? WHERE id=?",(now(),result,pnl,t["id"]))
-  log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
- c.commit(); c.close()
+ c.close()
+ # Settled contracts disappear from the open-market list, so query each held ticker directly.
+ async with httpx.AsyncClient(timeout=20,headers={"User-Agent":"KalshiPaperResearch/1.0"}) as h:
+  for t in rows:
+   m=by_ticker.get(t["ticker"])
+   if m is None:
+    try:
+     r=await h.get(KALSHI_BASE+"/markets/"+t["ticker"])
+     if r.status_code==200: m=r.json().get("market",r.json())
+    except Exception as e:
+     log("settlement","market_lookup_failed",{"ticker":t["ticker"],"error":str(e)[:200]})
+     continue
+   if not m: continue
+   result=str(m.get("result") or "").lower()
+   if result not in ("yes","no"): continue
+   won=(result==t["side"])
+   payout=float(t["contracts"]) if won else 0.0
+   pnl=round(payout-float(t["entry_cost"]),4)
+   c=db()
+   c.execute("UPDATE paper_trades SET status='settled',settled_at=?,result=?,pnl=? WHERE id=?",(now(),result,pnl,t["id"]))
+   c.commit(); c.close()
+   log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
 async def run_cycle():
  running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"
  try:
