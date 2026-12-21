@@ -23,7 +23,7 @@ Optional:
 - `CYCLE_INTERVAL_SECONDS`: default 600 (10 minutes; minimum 120)
 - `DATABASE_PATH`: default `/data/agent.db`
 - `KALSHI_BASE_URL`: default `https://external-api.kalshi.com/trade-api/v2`
-- `PAPER_STARTING_BANKROLL`: display/reference value, default 100
+- `MAX_MARKETS_PER_CYCLE`: maximum markets receiving AI analysis per cycle, default 3 (maximum 8)\n- `PAPER_STARTING_BANKROLL`: display/reference value, default 100
 - `PAPER_MAX_TRADE`: maximum simulated cost per position, default 2
 - `PAPER_MAX_EXPOSURE`: maximum aggregate open simulated cost, default 10
 - `PAPER_MIN_VOLUME_24H`: minimum reported 24-hour volume, default 100
