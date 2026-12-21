@@ -44,10 +44,20 @@ def get_price(m,*keys):
   if v is not None and v!="": return num(v)
  return 0.0
 async def fetch_markets():
- params={"status":"open","limit":100}
+ # Kalshi uses cursor pagination. Read a bounded number of full pages and
+ # deduplicate by ticker so the scanner is not restricted to the newest 100.
+ params={"status":"open","limit":1000}
+ collected={}
  async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"KalshiPaperResearch/1.0"}) as h:
-  r=await h.get(KALSHI_BASE+"/markets",params=params); r.raise_for_status(); data=r.json()
- return data.get("markets",[])
+  for _ in range(5):
+   r=await h.get(KALSHI_BASE+"/markets",params=params); r.raise_for_status(); data=r.json()
+   for market in data.get("markets",[]):
+    ticker=market.get("ticker")
+    if ticker: collected[ticker]=market
+   cursor=data.get("cursor")
+   if not cursor: break
+   params["cursor"]=cursor
+ return list(collected.values())
 async def analyst(role,mission,market):
  if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"reason":"OPENAI_API_KEY missing"}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
@@ -106,7 +116,7 @@ async def run_cycle():
    log("system","markets_fetched_no_ai",{"markets":len(markets)}); return
   candidates=[]
   for m in markets:
-   if str(m.get("status","")).lower()!="open": continue
+   if str(m.get("status","")).lower() not in ("open","active"): continue
    volume=num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
    yes_bid=get_price(m,"yes_bid_dollars","yes_bid")
