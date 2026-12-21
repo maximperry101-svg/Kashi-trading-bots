@@ -28,3 +28,9 @@ def test_source_contains_no_kalshi_order_submission():
             if node.func.attr.lower() in {"post", "put", "delete"}:
                 receiver = ast.unparse(node.func.value).lower()
                 assert "kalshi" not in receiver, "Kalshi write request found; paper-only invariant violated"
+
+def test_market_scan_uses_cursor_pagination_and_accepts_active_status():
+    source = Path(main.__file__).read_text(encoding="utf-8")
+    assert 'params["cursor"]=cursor' in source
+    assert '("open","active")' in source
+    assert 'range(5)' in source
