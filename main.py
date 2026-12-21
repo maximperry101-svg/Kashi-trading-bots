@@ -1,65 +1,158 @@
-import os, json, asyncio, sqlite3, time
+import os, json, asyncio, sqlite3, time, statistics
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
+from typing import Any
+import httpx
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
-INTERVAL=int(os.getenv("CYCLE_INTERVAL_SECONDS","900"))
+INTERVAL=max(120,int(os.getenv("CYCLE_INTERVAL_SECONDS","600")))
+KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
+STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","100"))
+MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
+MAX_OPEN_EXPOSURE=float(os.getenv("PAPER_MAX_EXPOSURE","10"))
+MIN_VOLUME=float(os.getenv("PAPER_MIN_VOLUME_24H","100"))
+MIN_EDGE=float(os.getenv("PAPER_MIN_EDGE","0.10"))
 client=AsyncOpenAI() if os.getenv("OPENAI_API_KEY") else None
-running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting agent team","last_error":None}
-
+running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0}
 TEAM={
- "ceo":"Set priorities, allocate work, and select the best risk-adjusted path to legitimate online profit.",
- "market_scout":"Find concrete online demand, customer pain, and monetizable opportunities using evidence.",
- "quant_analyst":"Evaluate probabilistic strategies, including paper-trading hypotheses, with fees, slippage, drawdown and out-of-sample tests.",
- "builder":"Design and implement small software, digital products, or automated services.",
- "growth_operator":"Design ethical acquisition, conversion, retention, and customer-support systems.",
- "risk_controller":"Reject fraud, deception, policy violations, unbounded spending, unauthorized financial activity, and unsupported claims."
+ "researcher_a":"Independent analyst. Estimate the probability that this market resolves YES. Use only the market title, rules, price and your general knowledge. Do not invent current facts or sources. If evidence is insufficient, return low confidence and say so.",
+ "researcher_b":"Independent second analyst. Form your own probability estimate for YES. Challenge ambiguous wording and settlement criteria. Do not copy another analyst. Do not invent current facts or sources.",
+ "contrarian":"Skeptical analyst. Identify why the obvious interpretation or market price could be wrong, then provide an independent YES probability. Penalize missing evidence and unclear resolution rules.",
 }
-
+def now(): return datetime.now(timezone.utc).isoformat()
 def db():
  os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
- c=sqlite3.connect(DB); c.execute("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts TEXT, role TEXT, event TEXT, detail TEXT)")
- c.execute("CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT)")
+ c=sqlite3.connect(DB,timeout=30); c.row_factory=sqlite3.Row
+ c.execute("PRAGMA journal_mode=WAL")
+ c.execute("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts TEXT,role TEXT,event TEXT,detail TEXT)")
+ c.execute("""CREATE TABLE IF NOT EXISTS paper_trades(id INTEGER PRIMARY KEY,created_at TEXT,ticker TEXT,title TEXT,side TEXT,contracts INTEGER,entry_price REAL,entry_cost REAL,status TEXT DEFAULT 'open',settled_at TEXT,result TEXT,pnl REAL,analysis TEXT)""")
+ c.execute("CREATE TABLE IF NOT EXISTS snapshots(ticker TEXT PRIMARY KEY,updated_at TEXT,data TEXT)")
+ c.execute("CREATE TABLE IF NOT EXISTS app_state(key TEXT PRIMARY KEY,value TEXT)")
  c.commit(); return c
-
 def log(role,event,detail):
- c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(datetime.now(timezone.utc).isoformat(),role,event,json.dumps(detail)[:12000])); c.commit(); c.close()
-
-async def cycle():
- running["cycle"]+=1; running["current_task"]="CEO assigning work"
- if not client:
-  running["state"]="awaiting_configuration"
-  running["current_task"]="Needs OPENAI_API_KEY before AI workers can operate"
-  log("system","blocked",{"reason":"OPENAI_API_KEY is not configured"})
-  return
- running["state"]="working"; running["last_error"]=None
+ c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,json.dumps(detail,default=str)[:16000])); c.commit(); c.close()
+def num(x,default=0.0):
+ try: return float(x)
+ except (TypeError,ValueError): return default
+def get_price(m,*keys):
+ for k in keys:
+  v=m.get(k)
+  if v is not None and v!="": return num(v)
+ return 0.0
+async def fetch_markets():
+ params={"status":"open","limit":100}
+ async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"KalshiPaperResearch/1.0"}) as h:
+  r=await h.get(KALSHI_BASE+"/markets",params=params); r.raise_for_status(); data=r.json()
+ return data.get("markets",[])
+async def analyst(role,mission,market):
+ if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"reason":"OPENAI_API_KEY missing"}
+ payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
+ prompt=f"""You are {role}. {mission}
+Analyze this Kalshi binary event market. Return ONLY valid JSON with keys probability_yes (number 0..1), confidence (number 0..1), recommendation (YES, NO, or PASS), reason (max 500 chars), missing_evidence (array of strings).
+Be conservative. Market title/rules can be ambiguous. General model knowledge is not live evidence. If the outcome depends on current/future facts you cannot verify, reduce confidence. Never fabricate citations, data, or research.
+Market data: {json.dumps(payload,default=str)}"""
  try:
-  history=db(); rows=history.execute("SELECT role,event,detail FROM events ORDER BY id DESC LIMIT 25").fetchall(); history.close()
-  context=json.dumps(rows)
-  for role,mission in TEAM.items():
-   running["current_task"]=f"{role}: working"
-   prompt=f"""You are the {role} in an autonomous online business company. Mission: {mission}
-Company objective: earn real, legal internet revenue with near-zero owner labor. Be evidence-led, cost-conscious and execution-oriented. No fake revenue, spam, deception, unauthorized account creation, financial transactions, paid ads, or purchases. Trading is research/paper-trading only; never place live trades.
-Current team context: {context}
-Produce one concise work update with: findings, concrete next action the software team can execute, expected cost, risks, and evidence needed. If no verified external data or integration is available, say so and specify the smallest useful next step. Do not claim an action occurred unless a connected tool actually performed it."""
-   response=await client.responses.create(model=MODEL,input=prompt)
-   output=response.output_text
-   log(role,"work_update",{"output":output})
-  running["state"]="idle"; running["current_task"]="Cycle complete; waiting for next operating cycle"
-  running["last_cycle"]=datetime.now(timezone.utc).isoformat()
+  resp=await client.responses.create(model=MODEL,input=prompt)
+  raw=resp.output_text.strip()
+  if raw.startswith("```"): raw=raw.strip("``").replace("json","",1).strip()
+  obj=json.loads(raw)
+  p=max(0,min(1,num(obj.get("probability_yes"),.5)))
+  return {"role":role,"probability_yes":p,"confidence":max(0,min(1,num(obj.get("confidence")))),"recommendation":str(obj.get("recommendation","PASS")).upper(),"reason":str(obj.get("reason",""))[:500],"missing_evidence":obj.get("missing_evidence",[])[:5]}
  except Exception as e:
-  running["state"]="error"; running["last_error"]=str(e)[:1000]; running["current_task"]="Cycle failed; will retry"
-  log("system","error",{"error":str(e)[:1000]})
-
+  return {"role":role,"probability_yes":.5,"confidence":0,"recommendation":"PASS","reason":"Analyst error: "+str(e)[:200],"missing_evidence":["analysis failed"]}
+async def settle_open_trades(markets):
+ by_ticker={m.get("ticker"):m for m in markets}
+ c=db(); rows=c.execute("SELECT * FROM paper_trades WHERE status='open'").fetchall()
+ for t in rows:
+  m=by_ticker.get(t["ticker"])
+  if not m: continue
+  result=str(m.get("result") or "").lower()
+  if result not in ("yes","no"): continue
+  won=(result==t["side"])
+  payout=float(t["contracts"]) if won else 0.0
+  pnl=round(payout-float(t["entry_cost"]),4)
+  c.execute("UPDATE paper_trades SET status='settled',settled_at=?,result=?,pnl=? WHERE id=?",(now(),result,pnl,t["id"]))
+  log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
+ c.commit(); c.close()
+async def run_cycle():
+ running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"
+ try:
+  markets=await fetch_markets()
+  running["markets_seen"]=len(markets)
+  await settle_open_trades(markets)
+  # Store fresh public market snapshots. Never submit orders to Kalshi.
+  c=db()
+  for m in markets:
+   ticker=m.get("ticker")
+   if ticker: c.execute("INSERT OR REPLACE INTO snapshots(ticker,updated_at,data) VALUES(?,?,?)",(ticker,now(),json.dumps(m)))
+  c.commit(); c.close()
+  if not client:
+   running["state"]="blocked"; running["current_task"]="Market feed is live; set OPENAI_API_KEY for agent analysis"
+   log("system","markets_fetched_no_ai",{"markets":len(markets)}); return
+  candidates=[]
+  for m in markets:
+   if str(m.get("status","")).lower()!="open": continue
+   volume=num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))
+   yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
+   yes_bid=get_price(m,"yes_bid_dollars","yes_bid")
+   no_ask=get_price(m,"no_ask_dollars","no_ask")
+   if volume<MIN_VOLUME or not (0<yes_ask<1) or not (0<no_ask<1): continue
+   # Exclude markets without a usable two-sided quote.
+   if yes_bid<=0: continue
+   candidates.append(m)
+  # Limit LLM spend while scanning; prioritize liquid markets.
+  candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),0),reverse=True)[:8]
+  running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
+  for idx,m in enumerate(candidates):
+   running["current_task"]=f"Analyzing {idx+1}/{len(candidates)}: {m.get('ticker')}"
+   results=await asyncio.gather(*(analyst(role,mission,m) for role,mission in TEAM.items()))
+   probs=[a["probability_yes"] for a in results]
+   mean=statistics.mean(probs)
+   spread=max(probs)-min(probs)
+   yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
+   no_ask=get_price(m,"no_ask_dollars","no_ask")
+   yes_edge=mean-yes_ask
+   no_edge=(1-mean)-no_ask
+   side="yes" if yes_edge>=no_edge else "no"
+   edge=max(yes_edge,no_edge)
+   high_conf=all(a["confidence"]>=0.55 for a in results)
+   consensus=(spread<=0.20 and all(a["recommendation"]!="PASS" for a in results))
+   analysis={"agents":results,"mean_probability_yes":round(mean,4),"probability_spread":round(spread,4),"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"caveat":"LLM estimates are unverified opinions, not calibrated probabilities or live external research."}
+   log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
+   if edge<MIN_EDGE or not high_conf or not consensus: continue
+   if side=="yes":
+    price=yes_ask
+    agree=sum(1 for a in results if a["probability_yes"]>yes_ask)
+   else:
+    price=no_ask
+    agree=sum(1 for a in results if (1-a["probability_yes"])>no_ask)
+   if agree<2 or price<=0 or price>=1: continue
+   c=db()
+   exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
+   duplicate=c.execute("SELECT 1 FROM paper_trades WHERE ticker=? AND status='open'",(m.get("ticker"),)).fetchone()
+   if exposure>=MAX_OPEN_EXPOSURE or duplicate:
+    c.close(); continue
+   contracts=max(1,min(5,int(MAX_TRADE/price)))
+   cost=round(contracts*price,4)
+   if cost>MAX_TRADE or exposure+cost>MAX_OPEN_EXPOSURE:
+    c.close(); continue
+   c.execute("INSERT INTO paper_trades(created_at,ticker,title,side,contracts,entry_price,entry_cost,analysis) VALUES(?,?,?,?,?,?,?,?)",(now(),m.get("ticker"),m.get("title"),side,contracts,price,cost,json.dumps(analysis)))
+   trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
+   running["paper_trades"]+=1
+   log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"note":"SIMULATED ONLY; no Kalshi order submitted"})
+  running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
+  running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates)})
+ except Exception as e:
+  running["state"]="error"; running["last_error"]=str(e)[:1000]; running["current_task"]="Cycle failed; retrying after interval"
+  log("system","cycle_error",{"error":str(e)[:1000]})
 async def worker():
  while True:
-  await cycle()
+  await run_cycle()
   await asyncio.sleep(INTERVAL)
-
 @asynccontextmanager
 async def lifespan(app):
  task=asyncio.create_task(worker())
@@ -67,17 +160,18 @@ async def lifespan(app):
  task.cancel()
  try: await task
  except asyncio.CancelledError: pass
-
-app=FastAPI(title="Autonomous Company",lifespan=lifespan)
-
+app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab",lifespan=lifespan)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
-
 @app.get("/api/status")
 def status():
- c=db(); rows=c.execute("SELECT ts,role,event,detail FROM events ORDER BY id DESC LIMIT 40").fetchall(); c.close()
- return {"status":running,"team":TEAM,"events":[{"time":r[0],"role":r[1],"event":r[2],"detail":json.loads(r[3])} for r in rows]}
-
+ c=db()
+ events=c.execute("SELECT ts,role,event,detail FROM events ORDER BY id DESC LIMIT 60").fetchall()
+ trades=c.execute("SELECT * FROM paper_trades ORDER BY id DESC LIMIT 100").fetchall()
+ exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
+ settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
+ c.close()
+ return {"status":running,"config":{"interval_seconds":INTERVAL,"model":MODEL,"paper_only":True,"starting_bankroll":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"minimum_edge":MIN_EDGE,"minimum_24h_volume":MIN_VOLUME},"team":TEAM,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_pnl":round(settled[1],2),"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
- return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Autonomous Company</title><style>body{font:16px system-ui;max-width:900px;margin:30px auto;padding:0 16px;background:#10151d;color:#e8edf5}h1{font-size:28px}.card{background:#1b2532;border:1px solid #344254;border-radius:12px;padding:16px;margin:12px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>Autonomous Company</h1><p class="muted">Persistent multi-agent operating system · owner controls capital</p><div class="card"><h2 id="state">Loading…</h2><div id="task"></div><div id="cycle" class="muted"></div></div><h2>Agent team</h2><div id="team"></div><h2>Activity log</h2><div id="events"></div><script>async function refresh(){let d=await(await fetch('/api/status')).json();let s=d.status;document.getElementById('state').textContent=s.state;document.getElementById('task').textContent=s.current_task;document.getElementById('cycle').textContent='Cycle '+s.cycle+' · Last cycle '+(s.last_cycle||'not completed')+(s.last_error?' · Error: '+s.last_error:'');document.getElementById('team').innerHTML=Object.entries(d.team).map(([k,v])=>'<div class="card"><b>'+k+'</b><p>'+v+'</p></div>').join('');document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2)+'</pre></div>').join('')}refresh();setInterval(refresh,10000)</script></body></html>"""
+ return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kalshi Paper Lab</title><style>body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.good{color:#76d7a5}</style></head><body><h1>Kalshi Multi-Agent Paper Trading Lab</h1><p class="muted">Public market data · independent AI estimates · simulated trades only · no real orders</p><div class="grid" id="stats"></div><h2>Paper trades</h2><div id="trades"></div><h2>Agent activity</h2><div id="events"></div><script>async function refresh(){try{let d=await(await fetch('/api/status')).json(),s=d.status,p=d.paper;document.getElementById('stats').innerHTML=[['State',s.state],['Cycle',s.cycle],['Markets fetched',s.markets_seen],['Paper positions',p.trades.filter(t=>t.status==='open').length],['Open exposure','$'+p.open_exposure],['Realized P&L','$'+p.realized_pnl],['Settled trades',p.settled_count],['Last cycle',s.last_cycle||'Not completed']].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>'<div class="card"><b>'+t.ticker+' · '+t.side.toUpperCase()+'</b><p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+' · '+t.status+(t.status==='settled'?' · P&L $'+t.pnl:'')+'</p></div>').join(''):'<p class="muted">No simulated trades yet. The system will only trade when its filters pass.</p>';document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2)+'</pre></div>').join('')}catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e}}refresh();setInterval(refresh,10000)</script></body></html>"""
