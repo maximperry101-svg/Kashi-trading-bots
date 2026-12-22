@@ -80,6 +80,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .console-toggle{border-color:var(--pink);color:#ffd9f4}.console{display:none;margin:10px 0 14px;padding:14px;border:1px solid #664a82;border-radius:14px;background:linear-gradient(120deg,#171d3a,#271934)}
 .console.open{display:block}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .stat{background:#0d1730;border:1px solid #34466c;border-radius:10px;padding:11px}.stat span{font-size:11px;color:var(--muted)}.stat b{display:block;font-size:21px;margin-top:4px}
+.owner-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}.owner-card{background:#0d1730;border:1px solid #34466c;border-radius:10px;padding:12px;min-width:0}.owner-card h3{margin:0 0 8px;color:#f4d9ff;font-size:12px;letter-spacing:.1em;text-transform:uppercase}.owner-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #263451;font-size:12px}.owner-row:last-child{border:0}.owner-row strong{text-align:right}.owner-alert{padding:7px 0;border-bottom:1px solid #263451;font-size:12px;color:var(--gold)}.owner-good{font-size:12px;color:var(--green);padding:7px 0}
 .office{position:relative;overflow:hidden;border:1px solid #6d4a83;border-radius:18px;min-height:650px;background:linear-gradient(180deg,#211b48 0%,#55305e 24%,#e66b87 42%,#f2a36e 52%,#30234d 53%,#11182f 100%);box-shadow:inset 0 0 80px #080b1d,0 10px 50px #050817aa}
 .skyline{position:absolute;inset:0 0 42% 0;opacity:.8;pointer-events:none;background:linear-gradient(180deg,transparent 0 68%,#131c3b 68%);clip-path:polygon(0 48%,5% 48%,5% 35%,8% 35%,8% 53%,13% 53%,13% 26%,17% 26%,17% 49%,21% 49%,21% 37%,24% 37%,24% 54%,29% 54%,29% 17%,34% 17%,34% 49%,39% 49%,39% 33%,44% 33%,44% 54%,49% 54%,49% 28%,53% 28%,53% 50%,58% 50%,58% 38%,63% 38%,63% 54%,69% 54%,69% 23%,74% 23%,74% 50%,80% 50%,80% 35%,85% 35%,85% 55%,91% 55%,91% 30%,95% 30%,95% 50%,100% 50%,100% 100%,0 100%)}
 .sun{position:absolute;width:180px;height:180px;border-radius:50%;left:50%;top:15%;transform:translateX(-50%);background:linear-gradient(180deg,#ffdf89,#ff6eaa);box-shadow:0 0 55px #ff9b9b99;opacity:.85}
@@ -111,20 +112,31 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .bubble{padding:8px 10px;border-radius:9px;margin:6px 0;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.bubble.user{background:#24345b;margin-left:auto}.bubble.agent{background:#292044;border:1px solid #59406f}
 .chatrow{display:flex;gap:8px}.chatrow input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:9px;padding:12px}
 .disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}
-@media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:160px 15px 24px;gap:14px}.office{min-height:750px}.lower{grid-template-columns:1fr}.sun{width:140px;height:140px}}
+@media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.owner-grid{grid-template-columns:1fr}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:160px 15px 24px;gap:14px}.office{min-height:750px}.lower{grid-template-columns:1fr}.sun{width:140px;height:140px}}
 @media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
 </style></head><body>
 <header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button></div></header>
 <main class="wrap">
-<section class="console" id="console">
+<section class="console" id="console" aria-label="Owner operations dashboard">
+<div class="eyebrow">Owner view · live system snapshot</div>
 <div class="stats">
 <div class="stat"><span>Confirmed payouts</span><b id="paid">$0.00</b></div>
 <div class="stat"><span>Active workers</span><b id="active">—</b></div>
-<div class="stat"><span>Paper trades</span><b id="trades">—</b></div>
-<div class="stat"><span>Last update</span><b id="updated" style="font-size:15px">Connecting…</b></div>
+<div class="stat"><span>Bids placed</span><b id="bids">—</b></div>
+<div class="stat"><span>Hires detected</span><b id="hires">—</b></div>
+<div class="stat"><span>Completed jobs</span><b id="completed">—</b></div>
+<div class="stat"><span>Saved opportunities</span><b id="opps">—</b></div>
+<div class="stat"><span>Paper positions</span><b id="trades">—</b></div>
+<div class="stat"><span>Recorded API spend</span><b id="apicost">$0.00</b></div>
 </div>
-<div class="muted" style="font-size:12px;margin-top:9px">Live operational metrics. Paper-trading results are simulated and are not revenue.</div>
+<div class="owner-grid">
+<div class="owner-card"><h3>Needs attention</h3><div id="attention" class="muted">Checking workers…</div></div>
+<div class="owner-card"><h3>Team status</h3><div id="teamstatus" class="muted">Loading…</div></div>
+<div class="owner-card"><h3>Revenue pipeline</h3><div id="pipeline" class="muted">Loading…</div></div>
+<div class="owner-card"><h3>Paper trading</h3><div id="paperstats" class="muted">Loading…</div></div>
+</div>
+<div class="muted" style="font-size:12px;margin-top:10px">Payouts count only confirmed successful transfers. Bids and hires are pipeline activity, not revenue. Paper-trading balances are simulated. API spend is the app's recorded estimate, not a complete Railway bill.</div>
 </section>
 <section class="office" aria-label="Animated AI office">
 <div class="sun"></div><div class="skyline"></div><div class="palms"><div class="palm left"></div><div class="palm right"></div></div>
@@ -169,7 +181,83 @@ roster=[
 {id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:['online','monitoring'].includes(sup.state),state:sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
 ...traderAgents
 ];
-const paid=Number(sup.payouts_succeeded_cents||0)/100;$('paid').textContent=money(paid);$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;$('trades').textContent=String(status.paper?.trades?.length||0);$('updated').textContent=new Date().toLocaleTimeString();
+const paid=Number(sup.payouts_succeeded_cents||0)/100;
+$('paid').textContent=money(paid);$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;
+$('bids').textContent=String(bountyAgent.bids_placed||0);$('hires').textContent=String(sup.new_hires_detected||0);$('completed').textContent=String(sup.completed_count||0);
+$('opps').textContent=String((task.tasks||[]).length);$('trades').textContent=String(status.paper?.trades?.length||0);
+$('apicost').textContent='$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
+finally{$('send').disabled=false;input.focus()}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
+$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
+</script></body></html>"""
++Number(status.config?.api_cost_actual_usd||0).toFixed(4);
+$('teamstatus').innerHTML=roster.map(a=>'<div class="owner-row"><span>'+esc(a.name)+' · '+esc(a.role)+'</span><strong>'+esc(a.state)+'</strong></div>').join('');
+const attention=[];
+if(results.some(x=>x.status==='rejected'))attention.push('One or more live data sources could not be reached.');
+if(bountyAgent.payouts_enabled===false)attention.push('Bounty payout setup is not enabled.');
+if(sup.last_error)attention.push('Supervisor error: '+sup.last_error);
+if(taskState.state==='error')attention.push('Opportunity scout reports an error.');
+if(status.config?.openai_key_configured===false)attention.push('Paper-trading worker reports its OpenAI key is not configured.');
+$('attention').innerHTML=attention.length?attention.map(x=>'<div class="owner-alert">'+esc(x)+'</div>').join(''):'<div class="owner-good">No reported alerts from the connected sources.</div>';
+$('pipeline').innerHTML=[['Bids placed',bountyAgent.bids_placed||0],['Hires detected',sup.new_hires_detected||0],['Jobs completed',sup.completed_count||0],['Successful payouts',money(paid)],['Pending payout',money(Number(sup.payouts_pending_cents||0)/100)],['Held payout',money(Number(sup.payouts_held_cents||0)/100)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+const paper=status.paper||{};
+$('paperstats').innerHTML=[['Simulated realized P&L','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
+finally{$('send').disabled=false;input.focus()}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
+$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
+</script></body></html>"""
++Number(paper.realized_gross_pnl||0).toFixed(2)],['Open simulated exposure','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
+finally{$('send').disabled=false;input.focus()}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
+$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
+</script></body></html>"""
++Number(paper.open_exposure||0).toFixed(2)],['Settled positions',paper.settled_count||0],['Recorded model API cost','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
+finally{$('send').disabled=false;input.focus()}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
+$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
+</script></body></html>"""
++Number(status.config?.api_cost_actual_usd||0).toFixed(4)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+$('updated').textContent=new Date().toLocaleTimeString();
 const failures=results.filter(x=>x.status==='rejected').length;$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
 const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
