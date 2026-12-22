@@ -46,6 +46,33 @@ class BountyBidCopyTests(unittest.TestCase):
         self.assertTrue(bounty_ops._deadline_buffer_ok({}, 40))
 
 
+class SupervisorEventCounterTests(unittest.TestCase):
+    def test_event_counters_survive_database_reopen(self):
+        conn = ops_supervisor._db()
+        conn.execute("""INSERT INTO ops_supervisor_events
+            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+            VALUES('t1','new_hire_detected','b1','Task','open','claimed','{}')""")
+        conn.execute("""INSERT INTO ops_supervisor_events
+            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+            VALUES('t2','new_hire_detected','b2','Task 2','open','claimed','{}')""")
+        conn.execute("""INSERT INTO ops_supervisor_events
+            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+            VALUES('t3','pending_hire_detected','b3','Task 3','open','open','{}')""")
+        conn.commit()
+        self.assertEqual(ops_supervisor._event_counts(conn), {
+            "new_hire_detected": 2,
+            "pending_hire_detected": 1,
+        })
+        conn.close()
+
+        reopened = ops_supervisor._db()
+        self.assertEqual(ops_supervisor._event_counts(reopened), {
+            "new_hire_detected": 2,
+            "pending_hire_detected": 1,
+        })
+        reopened.close()
+
+
 class SupervisorHireTransitionTests(unittest.TestCase):
     def test_pending_hire_open_to_claimed_counts_as_new_hire(self):
         self.assertTrue(ops_supervisor._is_new_hire_transition("open", "claimed"))
