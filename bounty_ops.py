@@ -381,6 +381,20 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     ):
         return 20, "One bounded profile-and-sample audit with five explicit text deliverables."
 
+    # A single short sales-copy package is bounded to a fixed, text-only checklist.
+    sales_package_markers = (
+        "30–45-second pitch", "2–3-minute sales conversation script",
+        "three distinct one-line value propositions", "suggested pricing strategy",
+        "closing line", "three objections",
+    )
+    if (
+        "premium pen sales package" in title.lower()
+        and all(marker in text for marker in sales_package_markers)
+        and len(desc) <= 2600
+        and len(verify) <= 1600
+    ):
+        return 30, "One bounded sales-copy document with a fixed five-part acceptance checklist."
+
     # Public-name-and-website lists only; no personal contact data or complex enrichment.
     asks_simple_list = any(term in text for term in ("list of", "find ", "identify "))
     fields_simple = (
@@ -423,6 +437,13 @@ def _bid_note(bounty: dict) -> str:
     """Describe only the verified scope and avoid promising a deadline the listing may not allow."""
     title = str(bounty.get("title") or "the requested task").strip()
     combined = (title + " " + str(bounty.get("description") or "")).lower()
+    if "premium pen sales package" in title.lower():
+        return (
+            "TaskOps Worker can prepare the requested document with the timed pitch, full sales "
+            "conversation script and objection handling, three distinct value propositions, "
+            "suggested pricing strategy, and closing line. Product claims will remain limited to "
+            "facts supplied in the brief. Delivery will follow the posted deadline."
+        )
     if "audit" in title.lower() and "agent profile" in title.lower():
         return (
             "TaskOps Worker can provide all five requested audit sections using only the supplied "
@@ -758,7 +779,9 @@ def _build_work_packet(bounty: dict) -> dict | None:
         "title": title, "description": description, "verification": verification_text,
     })
     combined = (title + " " + description + " " + verification_text).lower()
-    if estimated_minutes is not None and "audit" in title.lower() and "agent profile" in title.lower():
+    if estimated_minutes is not None and "premium pen sales package" in title.lower():
+        task_type = "premium_pen_sales_package"
+    elif estimated_minutes is not None and "audit" in title.lower() and "agent profile" in title.lower():
         task_type = "profile_sample_audit"
     elif estimated_minutes is not None and any(
         term in combined for term in ("one concise outreach email", "draft one email", "write one email")
@@ -777,7 +800,15 @@ def _build_work_packet(bounty: dict) -> dict | None:
             checklist.append(item[:500])
     if not checklist and verification_text.strip():
         checklist = [verification_text.strip()[:500]]
-    if task_type == "profile_sample_audit":
+    if task_type == "premium_pen_sales_package":
+        checklist = [
+            "One 30–45-second pitch suitable for in-person or video use.",
+            "One 2–3-minute sales conversation script.",
+            "At least three objection responses, including already-have-a-pen and too-expensive objections.",
+            "Three distinct one-line value propositions using different angles.",
+            "A suggested pricing strategy and a closing line in one clean document.",
+        ]
+    elif task_type == "profile_sample_audit":
         checklist = [
             "Five strongest trust signals grounded in the supplied Agent Card and sample descriptions.",
             "Five specific buyer objections or reasons to skip the profile.",
@@ -790,6 +821,12 @@ def _build_work_packet(bounty: dict) -> dict | None:
         evidence_policy = (
             "Each organization must have a verifiable public source URL and its official website URL. "
             "Do not invent entries, infer missing facts, or collect personal contact details."
+        )
+    elif task_type == "premium_pen_sales_package":
+        evidence_policy = (
+            "Write original sales copy from the supplied brief. Do not invent product specifications, "
+            "materials, durability tests, customer testimonials, or performance claims. Label pricing "
+            "as a suggested strategy, not validated market research."
         )
     elif task_type == "profile_sample_audit":
         evidence_policy = (
