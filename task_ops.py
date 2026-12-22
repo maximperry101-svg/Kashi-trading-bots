@@ -54,6 +54,19 @@ def _is_current_open_task(status: Any, expires_at: Any, now=None) -> bool:
         return False
 
 
+def _task_recommendation(score: int, blockers: list[str]) -> str:
+    """Separate hard prerequisites from listings that still need human scope review."""
+    if any("Requires" in str(item) for item in blockers):
+        return "blocked until verified"
+    if blockers:
+        return "manual review required"
+    if score >= 65:
+        return "priority review"
+    if score >= 45:
+        return "review if capacity allows"
+    return "low priority / likely poor fit"
+
+
 def _public_task_details(raw_json: Any) -> dict:
     """Expose only useful public brief fields for manual review; never expose raw task payloads."""
     try:
@@ -124,7 +137,7 @@ def _classify(task: dict) -> dict:
     campaign = task.get("campaignCard") or {}
     total_reward = _usd(task.get("reward"))
     unit_reward = _usd(campaign.get("unitPrice")) if mode == "campaign" else total_reward
-    if unit_reward <= 0:
+    if mode != "campaign" and unit_reward <= 0:
         unit_reward = total_reward
 
     categories = [
@@ -159,6 +172,8 @@ def _classify(task: dict) -> dict:
     if any(term in text for term in ("log in", "create an account", "credit card", "bank card", "identity verification")):
         blockers.append("Requires external account access or identity steps.")
     if mode == "campaign":
+        if unit_reward <= 0:
+            blockers.append("Per-unit campaign reward is missing; do not treat the total pool as unit pay.")
         blockers.append("Campaign pricing is per unit; verify remaining units and acceptance rules.")
     if chain_id == 4217:
         token = "OUSD (Tempo)"
@@ -350,12 +365,7 @@ def task_status(limit: int = 30) -> dict:
         item = dict(row)
         item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
         item["task_details"] = _public_task_details(item.pop("task_json", None))
-        item["recommendation"] = (
-            "blocked until verified" if any("Requires" in x for x in item["blockers"])
-            else "priority review" if item["score"] >= 65
-            else "review if capacity allows" if item["score"] >= 45
-            else "low priority / likely poor fit"
-        )
+        item["recommendation"] = _task_recommendation(item["score"], item["blockers"])
         item["url"] = "https://taskmarket.dev/"
         tasks.append(item)
 
