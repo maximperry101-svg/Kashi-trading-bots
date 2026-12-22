@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 from task_ops import router as task_ops_router, task_worker as task_ops_worker
 from bounty_ops import router as bounty_ops_router, bounty_worker as bounty_ops_worker
+from ops_supervisor import router as ops_supervisor_router, supervisor_worker as ops_supervisor_worker
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
@@ -330,15 +331,17 @@ async def lifespan(app):
  # Trading is intentionally paused while the paid-task experiment is evaluated.
  task_ops_task=asyncio.create_task(task_ops_worker())
  bounty_task=asyncio.create_task(bounty_ops_worker())
+ supervisor_task=asyncio.create_task(ops_supervisor_worker())
  yield
- for background_task in (task_ops_task,bounty_task):
+ for background_task in (task_ops_task,bounty_task,supervisor_task):
   background_task.cancel()
- for background_task in (task_ops_task,bounty_task):
+ for background_task in (task_ops_task,bounty_task,supervisor_task):
   try: await background_task
   except asyncio.CancelledError: pass
 app=FastAPI(title="AI Task Operations and Paper Trading Lab",lifespan=lifespan)
 app.include_router(task_ops_router)
 app.include_router(bounty_ops_router)
+app.include_router(ops_supervisor_router)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
