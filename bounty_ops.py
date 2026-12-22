@@ -874,7 +874,13 @@ async function refresh(){
   for(const w of assignments){
    const item=el('div');item.style.padding='10px 0';item.style.borderBottom='1px solid #344254';
    item.append(el('strong',w.title+' — '+w.status));
-   item.append(el('p',w.payout_usd===null?'Payout not visible':'Expected payout: 
+   const payout=w.payout_usd===null||w.payout_usd===undefined?'Payout not visible':'Expected payout: $'+Number(w.payout_usd).toFixed(2);
+   item.append(el('p',payout));
+   item.append(el('small','Bounty ID: '+w.bounty_id+' | Last seen: '+w.last_seen_at));
+   if(w.verification)item.append(el('p','Verification: '+w.verification.slice(0,450)));
+   workBox.append(item);
+  }
+  const body=document.getElementById('rows');body.replaceChildren();
   for(const b of d.bounties||[]){
    const tr=el('tr');tr.append(el('td',String(b.score)));
    const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
