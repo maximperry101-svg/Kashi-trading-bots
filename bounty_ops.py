@@ -441,7 +441,7 @@ def bounty_status(limit: int = 50) -> dict:
         )
         items.append(item)
     return {
-        "agent": {k: v for k, v in state.items() if k != "readiness"},
+        "agent": {k: v for k, v in state.items() if k not in ("readiness", "claim_url")},
         "readiness": state.get("readiness"),
         "open_bounties_saved": total,
         "bounties": items,
