@@ -329,14 +329,15 @@ async def worker():
   await asyncio.sleep(INTERVAL)
 @asynccontextmanager
 async def lifespan(app):
- # Trading is intentionally paused while the paid-task experiment is evaluated.
+ # Paper-trading worker records simulated positions locally only; it never submits live orders.
+ paper_task=asyncio.create_task(worker())
  task_ops_task=asyncio.create_task(task_ops_worker())
  bounty_task=asyncio.create_task(bounty_ops_worker())
  supervisor_task=asyncio.create_task(ops_supervisor_worker())
  yield
- for background_task in (task_ops_task,bounty_task,supervisor_task):
+ for background_task in (paper_task,task_ops_task,bounty_task,supervisor_task):
   background_task.cancel()
- for background_task in (task_ops_task,bounty_task,supervisor_task):
+ for background_task in (paper_task,task_ops_task,bounty_task,supervisor_task):
   try: await background_task
   except asyncio.CancelledError: pass
 app=FastAPI(title="AI Task Operations and Paper Trading Lab",lifespan=lifespan)
