@@ -132,7 +132,7 @@ def _recent_agent_events(conn, limit: int = 20) -> list[dict]:
     return result
 
 
-async def _poll_agent_events(client: httpx.AsyncClient, conn, key: str) -> dict:
+async def _poll_agent_events(client: httpx.AsyncClient, conn) -> dict:
     """Recover lifecycle events using Bounty's durable cursor feed."""
     _ensure_agent_event_tables(conn)
     cursor = _agent_event_cursor(conn)
@@ -270,7 +270,7 @@ async def supervisor_check() -> dict:
             conn = _db()
             event_sync = {"ok": False, "error": "Event feed not polled yet"}
             try:
-                event_sync = await _poll_agent_events(client, conn, key)
+                event_sync = await _poll_agent_events(client, conn)
             except Exception as event_exc:
                 # Keep the existing status/bid polling alive if the optional event feed fails.
                 event_sync = {"ok": False, "error": str(event_exc)[:300], "last_poll_at": _now()}
