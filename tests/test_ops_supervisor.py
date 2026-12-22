@@ -104,6 +104,11 @@ class BountyBidCopyTests(unittest.TestCase):
 
 
 class SupervisorAgentEventFeedTests(unittest.TestCase):
+    def test_event_poller_uses_existing_authenticated_client(self):
+        import inspect
+        parameters = list(inspect.signature(ops_supervisor._poll_agent_events).parameters)
+        self.assertEqual(parameters, ["client", "conn"])
+
     def test_event_feed_persists_events_before_cursor_and_deduplicates(self):
         conn = ops_supervisor._db()
         event = {
