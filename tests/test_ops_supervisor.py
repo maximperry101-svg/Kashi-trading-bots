@@ -115,9 +115,14 @@ class BountyWorkPacketTests(unittest.TestCase):
             ),
         })
         self.assertEqual(packet["task_type"], "premium_pen_sales_package")
-        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(packet["status"], "draft_ready_for_owner_review")
         self.assertEqual(len(packet["acceptance_checklist"]), 5)
         self.assertIn("Do not invent product specifications", packet["evidence_policy"])
+        self.assertEqual(packet["deliverable_status"], "draft_created")
+        self.assertIn("30–45 SECOND PITCH", packet["internal_draft"]["text"])
+        self.assertIn("too expensive", packet["internal_draft"]["text"].lower())
+        self.assertIn("pricing strategy", packet["internal_draft"]["text"].lower())
+        self.assertTrue(packet["owner_approval_required"])
         self.assertFalse(packet["submission_enabled"])
 
     def test_profile_audit_work_packet_has_five_specific_deliverables(self):
@@ -144,12 +149,24 @@ class BountyWorkPacketTests(unittest.TestCase):
 
     def test_hired_email_packet_is_draft_only(self):
         packet = bounty_ops._build_work_packet({
-            "_id": "email-1", "status": "claimed", "title": "Draft one email",
-            "description": "Write one concise outreach email.",
-            "verification": "One concise email draft, not sent.",
+            "_id": "email-1", "status": "claimed",
+            "title": "Draft Tilesview AI Visualizer Outreach Email",
+            "description": (
+                "Write one concise outreach email for tile and flooring manufacturers and their "
+                "supply-chain businesses, introducing Tilesview.ai's AI room visualizer and inviting "
+                "recipients to book a demo."
+            ),
+            "verification": (
+                "Submit one email draft with a subject line and body. The email introduces "
+                "Tilesview.ai's AI room visualizer and includes a clear invitation to book a demo."
+            ),
         })
         self.assertEqual(packet["task_type"], "single_email_draft")
         self.assertIn("do not send", packet["evidence_policy"].lower())
+        self.assertEqual(packet["status"], "draft_ready_for_owner_review")
+        self.assertIn("Subject:", packet["internal_draft"]["text"])
+        self.assertIn("Tilesview.ai", packet["internal_draft"]["text"])
+        self.assertIn("no message has been sent", " ".join(packet["internal_draft"]["qa"]).lower())
 
     def test_unsupported_hired_scope_is_held_for_manual_review(self):
         packet = bounty_ops._build_work_packet({
