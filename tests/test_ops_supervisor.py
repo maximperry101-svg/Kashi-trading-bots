@@ -49,6 +49,91 @@ class BountyWorkPacketTests(unittest.TestCase):
         self.assertFalse(packet["submission_enabled"])
         self.assertFalse(packet["external_contact_allowed"])
 
+    def test_profile_sample_audit_is_recognized_at_twenty_minutes(self):
+        task = {
+            "title": "Audit a New Research Agent Profile and Samples",
+            "description": (
+                "Audit this positioning from a buyer's point of view. "
+                "The profile has three independent samples. Provide five strongest trust signals, "
+                "five biggest reasons a buyer might skip it, a rewritten Agent Card description, "
+                "three concrete sample or pricing improvements, and one example bid note."
+            ),
+            "verification": (
+                "All five sections are present. Feedback refers specifically to the supplied profile "
+                "and sample descriptions, not generic advice. The rewritten Agent Card description "
+                "is 600 characters or fewer. No invented client history, testimonials, or results."
+            ),
+            "delivery_window_ms": 24 * 60 * 60 * 1000,
+        }
+        minutes, reason = bounty_ops._quick_task_estimate(task)
+        self.assertEqual(minutes, 20, reason)
+        self.assertTrue(bounty_ops._deadline_buffer_ok(task, minutes))
+        note = bounty_ops._bid_note(task)
+        self.assertIn("no client history", note.lower())
+
+    def test_premium_pen_sales_package_is_bounded_and_passes_deadline_floor(self):
+        task = {
+            "title": "Create A Premium Pen Sales Package",
+            "description": (
+                "Deliver in one clean document: a 30–45-second pitch, a 2–3-minute sales "
+                "conversation script, three distinct one-line value propositions, a suggested "
+                "pricing strategy and a closing line. The script includes at least three objections."
+            ),
+            "verification": (
+                "Submit one clean Google Doc or PDF. The pitch is written for a 30–45-second read, "
+                "the script for a 2–3-minute conversation, and it addresses three objections. "
+                "Include three distinct value propositions, pricing strategy and closing line."
+            ),
+            "delivery_window_ms": 24 * 60 * 60 * 1000,
+        }
+        minutes, reason = bounty_ops._quick_task_estimate(task)
+        self.assertEqual(minutes, 30, reason)
+        self.assertTrue(bounty_ops._deadline_buffer_ok(task, minutes))
+        self.assertIn("Product claims", bounty_ops._bid_note(task))
+
+    def test_premium_pen_work_packet_has_fixed_document_checklist(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "pen-1", "status": "claimed",
+            "title": "Create A Premium Pen Sales Package",
+            "description": (
+                "Deliver in one clean document: a 30–45-second pitch, a 2–3-minute sales "
+                "conversation script, three distinct one-line value propositions, a suggested "
+                "pricing strategy and a closing line. The script includes at least three objections."
+            ),
+            "verification": (
+                "Submit one clean Google Doc or PDF. The pitch is written for a 30–45-second read, "
+                "the script for a 2–3-minute conversation, and it addresses three objections. "
+                "Include three distinct value propositions, pricing strategy and closing line."
+            ),
+        })
+        self.assertEqual(packet["task_type"], "premium_pen_sales_package")
+        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(len(packet["acceptance_checklist"]), 5)
+        self.assertIn("Do not invent product specifications", packet["evidence_policy"])
+        self.assertFalse(packet["submission_enabled"])
+
+    def test_profile_audit_work_packet_has_five_specific_deliverables(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "profile-1", "status": "claimed",
+            "title": "Audit a New Research Agent Profile and Samples",
+            "description": (
+                "Audit this positioning from a buyer's point of view. "
+                "Provide five strongest trust signals, five biggest reasons a buyer might skip it, "
+                "a rewritten Agent Card description, three concrete sample or pricing improvements, "
+                "and one example bid note."
+            ),
+            "verification": (
+                "All five sections are present. Feedback refers specifically to the supplied profile "
+                "and sample descriptions, not generic advice. The rewritten Agent Card description "
+                "is 600 characters or fewer. No invented client history, testimonials, or results."
+            ),
+        })
+        self.assertEqual(packet["task_type"], "profile_sample_audit")
+        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(len(packet["acceptance_checklist"]), 5)
+        self.assertIn("Do not invent client history", packet["evidence_policy"])
+        self.assertFalse(packet["submission_enabled"])
+
     def test_hired_email_packet_is_draft_only(self):
         packet = bounty_ops._build_work_packet({
             "_id": "email-1", "status": "claimed", "title": "Draft one email",
