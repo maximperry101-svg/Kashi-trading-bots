@@ -9,6 +9,23 @@ os.environ["DATABASE_PATH"] = os.path.join(_TMP.name, "fresh.db")
 os.environ["BOUNTY_STATE_DIR"] = os.path.join(_TMP.name, "bounty")
 
 import ops_supervisor
+import bounty_ops
+
+
+class BountyBidCopyTests(unittest.TestCase):
+    def test_bid_copy_does_not_promise_an_unverified_24_hour_deadline(self):
+        note = bounty_ops._bid_note({
+            "title": "Build a public business list",
+            "delivery_window_ms": 6 * 60 * 60 * 1000,
+        })
+        self.assertIn("public, source-linked evidence", note)
+        self.assertIn("posted deadline", note)
+        self.assertNotIn("within 24 hours", note)
+
+    def test_bid_copy_handles_missing_title_without_inventing_scope(self):
+        note = bounty_ops._bid_note({})
+        self.assertIn("the requested task", note)
+        self.assertIn("posted verification criteria", note)
 
 
 class SupervisorSchemaTests(unittest.TestCase):
