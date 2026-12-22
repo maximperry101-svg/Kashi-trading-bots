@@ -709,6 +709,86 @@ async def scan_bounties() -> dict:
 
 
 
+def _build_work_packet(bounty: dict) -> dict | None:
+    """Build an internal checklist only after a real hire; never fabricate deliverables."""
+    status = str(bounty.get("status") or "").lower()
+    if status != "claimed":
+        return None
+
+    title = str(bounty.get("title") or "Untitled Bounty")[:300]
+    description = str(bounty.get("description") or "")[:10000]
+    verification = bounty.get("verification") or ""
+    if isinstance(verification, (list, tuple)):
+        verification_text = "\\n".join(str(x) for x in verification)
+    else:
+        verification_text = str(verification)
+    estimated_minutes, estimate_reason = _quick_task_estimate({
+        "title": title, "description": description, "verification": verification_text,
+    })
+    combined = (title + " " + description + " " + verification_text).lower()
+    if estimated_minutes is not None and any(
+        term in combined for term in ("one concise outreach email", "draft one email", "write one email")
+    ):
+        task_type = "single_email_draft"
+    elif estimated_minutes is not None:
+        task_type = "public_name_website_list"
+    else:
+        task_type = "manual_scope_review"
+
+    import re
+    checklist = []
+    for line in verification_text.splitlines():
+        item = re.sub(r"^\\s*(?:[-*•]+|\\d+[.)])\\s*", "", line).strip()
+        if item:
+            checklist.append(item[:500])
+    if not checklist and verification_text.strip():
+        checklist = [verification_text.strip()[:500]]
+
+    if task_type == "public_name_website_list":
+        evidence_policy = (
+            "Each organization must have a verifiable public source URL and its official website URL. "
+            "Do not invent entries, infer missing facts, or collect personal contact details."
+        )
+    elif task_type == "single_email_draft":
+        evidence_policy = (
+            "Prepare draft text only. Do not send it, contact the buyer, or imply outreach occurred."
+        )
+    else:
+        evidence_policy = (
+            "Scope is outside the currently approved quick-task templates. Human scope review is required "
+            "before research or production begins."
+        )
+
+    return {
+        "schema_version": 1,
+        "bounty_id": str(bounty.get("_id") or ""),
+        "title": title,
+        "status": "ready_for_research" if estimated_minutes is not None else "manual_scope_review",
+        "task_type": task_type,
+        "estimated_minutes": estimated_minutes,
+        "estimate_reason": estimate_reason,
+        "acceptance_checklist": checklist,
+        "evidence_policy": evidence_policy,
+        "deliverable_status": "not_created",
+        "owner_approval_required": True,
+        "external_contact_allowed": False,
+        "submission_enabled": False,
+        "created_at": utcnow(),
+    }
+
+
+def _ensure_work_queue_schema(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_work_queue (
+        bounty_id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+        payout_cents INTEGER, currency TEXT, verification TEXT, description TEXT,
+        delivery_window_ms INTEGER, updated_at TEXT, work_json TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL, work_packet_json TEXT
+    )""")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(bounty_work_queue)")}
+    if "work_packet_json" not in columns:
+        conn.execute("ALTER TABLE bounty_work_queue ADD COLUMN work_packet_json TEXT")
+
+
 async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
     """Read-only sync of work the Agent has actually been hired to perform."""
     params: dict[str, Any] = {
@@ -731,30 +811,27 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
         params["cursor"] = cursor
 
     conn = _db()
-    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_work_queue (
-        bounty_id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
-        payout_cents INTEGER, currency TEXT, verification TEXT, description TEXT,
-        delivery_window_ms INTEGER, updated_at TEXT, work_json TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL
-    )""")
+    _ensure_work_queue_schema(conn)
     seen = utcnow()
     for bounty in collected.values():
         conn.execute(
             """INSERT INTO bounty_work_queue
             (bounty_id,title,status,payout_cents,currency,verification,description,
-             delivery_window_ms,updated_at,work_json,last_seen_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+             delivery_window_ms,updated_at,work_json,last_seen_at,work_packet_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(bounty_id) DO UPDATE SET
               title=excluded.title,status=excluded.status,payout_cents=excluded.payout_cents,
               currency=excluded.currency,verification=excluded.verification,
               description=excluded.description,delivery_window_ms=excluded.delivery_window_ms,
               updated_at=excluded.updated_at,work_json=excluded.work_json,
-              last_seen_at=excluded.last_seen_at""",
+              last_seen_at=excluded.last_seen_at,
+              work_packet_json=COALESCE(excluded.work_packet_json,bounty_work_queue.work_packet_json)""",
             (str(bounty.get("_id")), str(bounty.get("title") or "Untitled Bounty")[:300],
              str(bounty.get("status") or "unknown"), bounty.get("payout_cents"),
              str(bounty.get("currency") or "usd"), str(bounty.get("verification") or "")[:5000],
              str(bounty.get("description") or "")[:10000], bounty.get("delivery_window_ms"),
-             _epoch_iso(bounty.get("updated_at")), json.dumps(bounty, default=str), seen),
+             _epoch_iso(bounty.get("updated_at")), json.dumps(bounty, default=str), seen,
+             json.dumps(_build_work_packet(bounty), default=str) if _build_work_packet(bounty) else None),
         )
     conn.commit()
     active = conn.execute(
@@ -768,15 +845,10 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
 
 def bounty_work_queue(limit: int = 50) -> dict:
     conn = _db()
-    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_work_queue (
-        bounty_id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
-        payout_cents INTEGER, currency TEXT, verification TEXT, description TEXT,
-        delivery_window_ms INTEGER, updated_at TEXT, work_json TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL
-    )""")
+    _ensure_work_queue_schema(conn)
     rows = conn.execute(
         """SELECT bounty_id,title,status,payout_cents,currency,verification,
-        description,delivery_window_ms,updated_at,last_seen_at
+        description,delivery_window_ms,updated_at,last_seen_at,work_packet_json
         FROM bounty_work_queue ORDER BY last_seen_at DESC LIMIT ?""",
         (max(1, min(100, limit)),),
     ).fetchall()
@@ -788,6 +860,10 @@ def bounty_work_queue(limit: int = 50) -> dict:
     items = []
     for row in rows:
         item = dict(row)
+        try:
+            item["work_packet"] = json.loads(item.pop("work_packet_json") or "null")
+        except (TypeError, ValueError):
+            item["work_packet"] = None
         item["payout_usd"] = round(item["payout_cents"] / 100, 2) if item.get("payout_cents") is not None else None
         items.append(item)
     return {"total_assignments_seen": int(total or 0), "active_assignments": int(active or 0),
@@ -855,6 +931,26 @@ def api_bounty_work():
     return bounty_work_queue()
 
 
+@router.get("/api/bounty/work/{bounty_id}")
+def api_bounty_work_packet(bounty_id: str):
+    conn = _db()
+    _ensure_work_queue_schema(conn)
+    row = conn.execute(
+        "SELECT bounty_id,status,title,work_packet_json FROM bounty_work_queue WHERE bounty_id=?",
+        (bounty_id,),
+    ).fetchone()
+    conn.close()
+    if row is None:
+        return {"found": False, "reason": "Assignment has not been synced."}
+    try:
+        packet = json.loads(row["work_packet_json"] or "null")
+    except (TypeError, ValueError):
+        packet = None
+    return {"found": True, "bounty_id": row["bounty_id"], "status": row["status"],
+            "title": row["title"], "work_packet": packet,
+            "authority": "internal checklist only; no external contact or submission"}
+
+
 @router.get("/api/bounty/status")
 def api_bounty_status():
     return bounty_status()
@@ -908,6 +1004,18 @@ async function refresh(){
    item.append(el('p',payout));
    item.append(el('small','Bounty ID: '+w.bounty_id+' | Last seen: '+w.last_seen_at));
    if(w.verification)item.append(el('p','Verification: '+w.verification.slice(0,450)));
+   const packet=w.work_packet||null;
+   if(packet){
+    item.append(el('strong','Work packet: '+packet.status.replaceAll('_',' ')+' · '+packet.task_type.replaceAll('_',' ')));
+    if(packet.estimated_minutes)item.append(el('p','Estimated production time: '+packet.estimated_minutes+' minutes'));
+    if(packet.acceptance_checklist&&packet.acceptance_checklist.length){
+     item.append(el('small','Acceptance checklist:'));
+     for(const check of packet.acceptance_checklist)item.append(el('p','• '+check));
+    }
+    item.append(el('small',packet.evidence_policy+' Deliverable: '+packet.deliverable_status+'. Owner approval required; external submission disabled.'));
+   }else if(w.status==='claimed'){
+    item.append(el('p','Work packet not yet generated; manual review required.'));
+   }
    workBox.append(item);
   }
   const body=document.getElementById('rows');body.replaceChildren();
