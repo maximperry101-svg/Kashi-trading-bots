@@ -63,6 +63,34 @@ def api_cooldown_active():
 def num(x,default=0.0):
  try: return float(x)
  except (TypeError,ValueError): return default
+
+def paper_trade_consensus(results: dict, yes_ask: float, no_ask: float) -> dict:
+    """Require at least 75% agreement from two or more active analysts before paper fills."""
+    roles = list(results.keys())
+    required = max(2, (3 * len(roles) + 3) // 4)
+    if len(roles) < 2 or any(not results[r].get("analysis_ok") for r in roles):
+        return {"side": None, "eligible_roles": [], "agreement": 0, "required": required}
+    eligible = {"yes": [], "no": []}
+    for role in roles:
+        result = results[role]
+        probability = num(result.get("probability_yes"), -1)
+        confidence = num(result.get("confidence"), -1)
+        if not (0 <= probability <= 1 and 0 <= confidence <= 1):
+            continue
+        yes_edge = probability - yes_ask
+        no_edge = (1 - probability) - no_ask
+        side = "yes" if yes_edge >= no_edge else "no"
+        edge = max(yes_edge, no_edge)
+        price = yes_ask if side == "yes" else no_ask
+        directional = str(result.get("recommendation", "PASS")).upper() == side.upper()
+        if (directional and confidence >= OVERSEER_POLICY["min_confidence"]
+                and edge >= OVERSEER_POLICY["min_edge"] and 0 < price < 1):
+            eligible[side].append(role)
+    for side in ("yes", "no"):
+        if len(eligible[side]) >= required:
+            return {"side": side, "eligible_roles": eligible[side], "agreement": len(eligible[side]), "required": required}
+    return {"side": None, "eligible_roles": [], "agreement": max(len(eligible["yes"]), len(eligible["no"])), "required": required}
+
 def get_price(m,*keys):
  for k in keys:
   v=m.get(k)
@@ -289,22 +317,25 @@ async def run_cycle():
    if current_spend>=4.50:
     running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
    batch_results=await analyst_team(m)
+   yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
+   no_ask=get_price(m,"no_ask_dollars","no_ask")
+   consensus=paper_trade_consensus(batch_results,yes_ask,no_ask)
+   log("overseer","paper_consensus_gate",{"ticker":m.get("ticker"),"side":consensus["side"],"agreement":consensus["agreement"],"required":consensus["required"],"eligible_roles":consensus["eligible_roles"],"note":"Paper positions require at least 75% agreement from two or more active analysts; failed or PASS assessments do not count."})
    for role,mission in TEAM.items():
     if role not in batch_results: continue
     result=batch_results[role]
     log(role,"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[]),"analysis_ok":result.get("analysis_ok",False),"response_id":result.get("response_id")})
     if not result.get("analysis_ok"): continue
-    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
-    no_ask=get_price(m,"no_ask_dollars","no_ask")
     yes_edge=result["probability_yes"]-yes_ask
     no_edge=(1-result["probability_yes"])-no_ask
     side="yes" if yes_edge>=no_edge else "no"
     edge=max(yes_edge,no_edge)
     price=yes_ask if side=="yes" else no_ask
-    directional=result["recommendation"]==("YES" if side=="yes" else "NO")
-    assessment={"agent":role,"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"reason":result["reason"],"caveat":"Unverified single-model estimate; not calibrated and not live external research."}
-    log("overseer","agent_review",{**assessment,"decision":"PASS"})
-    if result["confidence"]<OVERSEER_POLICY["min_confidence"] or edge<OVERSEER_POLICY["min_edge"] or not directional or not (0<price<1): continue
+    assessment={"agent":role,"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"consensus_side":consensus["side"],"consensus_agreement":consensus["agreement"],"consensus_required":consensus["required"],"reason":result["reason"],"caveat":"Unverified single-model estimates; not calibrated and not live external research."}
+    if role not in consensus["eligible_roles"] or side != consensus["side"]:
+     log("overseer","agent_review",{**assessment,"decision":"PASS","reason":"Individual assessment did not qualify for the required cross-agent consensus."})
+     continue
+    log("overseer","agent_review",{**assessment,"decision":"PAPER_ELIGIBLE"})
     c=db()
     exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open' AND agent=?",(role,)).fetchone()[0]
     spent=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE agent=?",(role,)).fetchone()[0]
@@ -318,7 +349,7 @@ async def run_cycle():
     c.execute("INSERT INTO paper_trades(created_at,ticker,title,side,contracts,entry_price,entry_cost,analysis,agent) VALUES(?,?,?,?,?,?,?,?,?)",(now(),m.get("ticker"),m.get("title"),side,contracts,price,cost,json.dumps(assessment),role))
     trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
     running["paper_trades"]+=1
-    log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"note":"SIMULATED ONLY; separate agent ledger; no Kalshi order submitted"})
+    log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"consensus_agreement":consensus["agreement"],"consensus_required":consensus["required"],"note":"SIMULATED ONLY; cross-agent consensus passed; no Kalshi order submitted"})
   if api_cooldown_active():
    cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
    cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
