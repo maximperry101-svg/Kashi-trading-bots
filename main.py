@@ -90,7 +90,7 @@ async def fetch_markets():
 async def analyst_team(market):
  # One bounded API request returns assessments only for agents enabled by the owner.
  if not client: return {}
- active_roles=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('analysis')]
+ active_roles=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('research') and get_agent_settings(role).get('analysis')]
  if not active_roles: return {}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","yes_ask_size_fp","no_ask_size_fp","close_time","expiration_time"]}
  roles="\\n".join([f"{role}: {TEAM[role]}" for role in active_roles])
@@ -321,7 +321,7 @@ async def run_cycle():
   log("system","cycle_error",{"error":str(e)[:1000]})
 async def worker():
  while True:
-  enabled=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('analysis')]
+  enabled=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('research') and get_agent_settings(role).get('analysis')]
   if not enabled:
    running['state']='disabled'; running['current_task']='Paper analysts disabled in owner controls'
    await asyncio.sleep(60); continue
