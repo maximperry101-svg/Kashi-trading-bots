@@ -149,9 +149,17 @@ class BountyWorkPacketTests(unittest.TestCase):
 
     def test_hired_email_packet_is_draft_only(self):
         packet = bounty_ops._build_work_packet({
-            "_id": "email-1", "status": "claimed", "title": "Draft one email",
-            "description": "Write one concise outreach email.",
-            "verification": "One concise email draft, not sent.",
+            "_id": "email-1", "status": "claimed",
+            "title": "Draft Tilesview AI Visualizer Outreach Email",
+            "description": (
+                "Write one concise outreach email for tile and flooring manufacturers and their "
+                "supply-chain businesses, introducing Tilesview.ai's AI room visualizer and inviting "
+                "recipients to book a demo."
+            ),
+            "verification": (
+                "Submit one email draft with a subject line and body. The email introduces "
+                "Tilesview.ai's AI room visualizer and includes a clear invitation to book a demo."
+            ),
         })
         self.assertEqual(packet["task_type"], "single_email_draft")
         self.assertIn("do not send", packet["evidence_policy"].lower())
