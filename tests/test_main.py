@@ -15,9 +15,9 @@ def test_get_price_prefers_dollar_fields():
     assert main.get_price(market, "yes_ask_dollars", "yes_ask") == 0.57
 
 
-def test_three_distinct_analyst_roles_exist():
-    assert set(main.TEAM) == {"researcher_a", "researcher_b", "contrarian"}
-    assert len(set(main.TEAM.values())) == 3
+def test_four_independent_trader_roles_exist():
+    assert set(main.TEAM) == {"trader_fundamentals", "trader_rules", "trader_quant", "trader_contrarian"}
+    assert len(set(main.TEAM.values())) == 4
 
 
 def test_market_fetch_follows_cursor_and_deduplicates(monkeypatch):
