@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from control_plane import get_agent_settings
-from fastapi import APIRouter
+from control_plane import get_agent_settings, require_owner
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 DB = os.getenv("DATABASE_PATH", "/data/agent.db")
