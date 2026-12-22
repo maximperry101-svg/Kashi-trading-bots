@@ -9,8 +9,8 @@ from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
-INTERVAL=max(300,int(os.getenv("CYCLE_INTERVAL_SECONDS","1800")))
-MAX_MARKETS_PER_CYCLE=max(1,min(8,int(os.getenv("MAX_MARKETS_PER_CYCLE","3"))))
+INTERVAL=max(1800,int(os.getenv("CYCLE_INTERVAL_SECONDS","3600")))
+MAX_MARKETS_PER_CYCLE=max(1,min(3,int(os.getenv("MAX_MARKETS_PER_CYCLE","3"))))
 KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
 STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","100"))
 MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
@@ -21,10 +21,13 @@ client=None
 OPENAI_KEY_CONFIGURED=False
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0}
 TEAM={
-"researcher_a":"FUNDAMENTALS ANALYST. Independently estimate P(YES) from exact contract wording, event structure, base rates, and durable facts you genuinely know. Separate facts from assumptions; identify strongest evidence for and against YES. Never invent current scores, news, injuries, polls, prices, or sources. If current information is needed but not supplied, lower confidence and PASS.",
-"researcher_b":"CONTRACT AND DATA AUDITOR. Independently interpret the settlement rules, authority, deadlines, exceptions, and ambiguity; assess whether quotes and displayed liquidity are usable. Do not copy other analysts or invent facts. Ambiguous settlement or stale/missing quotes means PASS.",
-"contrarian":"ADVERSARIAL RISK ANALYST. Assume the apparent edge is wrong and try to disprove it. Identify counterarguments, missing information, base-rate traps, selection bias, correlated exposure, and why price may already reflect information. Give an independent estimate only after the challenge. Be willing to PASS.",
+"trader_fundamentals":"INDEPENDENT TRADER 1 — FUNDAMENTALS. Estimate probability from contract wording, event structure, base rates, and durable facts. Do not invent live facts or sources. If current evidence is missing, PASS. You cannot see other traders' work.",
+"trader_rules":"INDEPENDENT TRADER 2 — CONTRACT SPECIALIST. Focus on settlement rules, authority, deadlines, exceptions, ambiguity, and unexpected resolution risks. Do not copy other agents. If rules or quotes are unclear, PASS.",
+"trader_quant":"INDEPENDENT TRADER 3 — QUANTITATIVE. Focus on price-implied probability, base rates, uncertainty, liquidity, and conservative edge. Do not claim statistical validation without data. PASS when evidence is inadequate.",
+"trader_contrarian":"INDEPENDENT TRADER 4 — CONTRARIAN. Try to disprove the opportunity. Look for hidden risks, selection bias, market efficiency, stale quotes, and reasons the price may be right. You cannot see other traders' work.",
 }
+OVERSEER_POLICY={"mode":"rule_based","description":"Monitors each trader independently; no forecasts, no forced trades, no historical edits.","min_confidence":0.60,"min_edge":0.12,"max_open_exposure_per_agent":10.0}
+
 def now(): return datetime.now(timezone.utc).isoformat()
 def db():
  os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
@@ -32,6 +35,8 @@ def db():
  c.execute("PRAGMA journal_mode=WAL")
  c.execute("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts TEXT,role TEXT,event TEXT,detail TEXT)")
  c.execute("""CREATE TABLE IF NOT EXISTS paper_trades(id INTEGER PRIMARY KEY,created_at TEXT,ticker TEXT,title TEXT,side TEXT,contracts INTEGER,entry_price REAL,entry_cost REAL,status TEXT DEFAULT 'open',settled_at TEXT,result TEXT,pnl REAL,analysis TEXT)""")
+ cols=[r[1] for r in c.execute("PRAGMA table_info(paper_trades)").fetchall()]
+ if "agent" not in cols: c.execute("ALTER TABLE paper_trades ADD COLUMN agent TEXT DEFAULT 'legacy'")
  c.execute("CREATE TABLE IF NOT EXISTS snapshots(ticker TEXT PRIMARY KEY,updated_at TEXT,data TEXT)")
  c.execute("CREATE TABLE IF NOT EXISTS app_state(key TEXT PRIMARY KEY,value TEXT)")
  c.commit(); return c
@@ -65,21 +70,24 @@ async def fetch_markets():
    params["cursor"]=cursor
  return list(collected.values())
 async def analyst(role,mission,market):
- if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"reason":"OPENAI_API_KEY missing"}
+ if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"OPENAI_API_KEY missing","analysis_ok":False}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
  prompt=f"""You are {role}. {mission}
-You are one member of an independent forecasting committee. Do not coordinate with or imitate the other analysts. Treat exact settlement rules as binding. Estimate P(YES), not a feeling. Do not confuse market price with true probability. Consider the opposing outcome. High confidence requires strong, specific evidence; missing live evidence is a reason to PASS, not guess. Return ONLY valid JSON with keys probability_yes (0..1), confidence (0..1), recommendation (YES, NO, or PASS), reason (max 500 chars), missing_evidence (array), evidence_for (array), evidence_against (array). Never fabricate citations, current facts, sources, stats, injuries, scores, or news. General model knowledge is not live evidence. If event timing or settlement is unclear, PASS.
-Be conservative. Market title/rules can be ambiguous. General model knowledge is not live evidence. If the outcome depends on current/future facts you cannot verify, reduce confidence. Never fabricate citations, data, or research.
+You are an independent trader with a separate $100 simulated account. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
 Market data: {json.dumps(payload,default=str)}"""
+ schema={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
  try:
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=250)
-  raw=resp.output_text.strip()
-  if raw.startswith("```"): raw=raw.strip("``").replace("json","",1).strip()
+  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=600,text={"format":{"type":"json_schema","name":"trader_assessment","strict":True,"schema":schema}})
+  raw=(resp.output_text or "").strip()
+  if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
   obj=json.loads(raw)
-  p=max(0,min(1,num(obj.get("probability_yes"),.5)))
-  return {"role":role,"probability_yes":p,"confidence":max(0,min(1,num(obj.get("confidence")))),"recommendation":str(obj.get("recommendation","PASS")).upper(),"reason":str(obj.get("reason",""))[:500],"missing_evidence":obj.get("missing_evidence",[])[:5]}
+  p=num(obj.get("probability_yes"),-1); conf=num(obj.get("confidence"),-1)
+  if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence range")
+  rec=str(obj.get("recommendation","PASS")).upper()
+  if rec not in ("YES","NO","PASS"): rec="PASS"
+  return {"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(obj.get("reason",""))[:500],"missing_evidence":obj.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
  except Exception as e:
-  return {"role":role,"probability_yes":.5,"confidence":0,"recommendation":"PASS","reason":"Analyst error: "+str(e)[:200],"missing_evidence":["analysis failed"]}
+  return {"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Analyst error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False}
 async def settle_open_trades(markets):
  by_ticker={m.get("ticker"):m for m in markets}
  c=db(); rows=c.execute("SELECT * FROM paper_trades WHERE status='open'").fetchall()
