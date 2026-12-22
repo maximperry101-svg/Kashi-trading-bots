@@ -17,7 +17,7 @@ class WatchdogTests(unittest.TestCase):
         async def exits():
             calls["count"] += 1
         async def run():
-            task = asyncio.create_task(watchdog.worker_supervisor({"test_worker": exits}))
+            task = asyncio.create_task(watchdog.worker_supervisor({"test_worker": exits}, poll_seconds=0.02))
             await asyncio.sleep(0.12)
             task.cancel()
             try:
@@ -25,7 +25,7 @@ class WatchdogTests(unittest.TestCase):
             except asyncio.CancelledError:
                 pass
         asyncio.run(run())
-        self.assertGreaterEqual(calls["count"], 1)
+        self.assertGreaterEqual(calls["count"], 2)
 
     def test_snapshot_has_expected_shape(self):
         result = watchdog.watchdog_snapshot()
