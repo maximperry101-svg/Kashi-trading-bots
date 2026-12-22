@@ -37,6 +37,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+HIRE_STATUSES = {"claimed", "submitted", "reviewing", "completed"}
+
+
+def _is_new_hire_transition(old_status: str, new_status: str) -> bool:
+    """Count the transition into hired work once, including pending_hire -> claimed."""
+    return new_status in HIRE_STATUSES and old_status not in HIRE_STATUSES
+
+
 def _db():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     conn = sqlite3.connect(DB, timeout=30)
@@ -196,6 +204,14 @@ async def supervisor_check() -> dict:
                 else:
                     old_status = str(previous["status"])
                     old_payout_status = str(previous["payout_status"] or "unknown")
+                    if _is_new_hire_transition(old_status, status_now):
+                        conn.execute("""INSERT INTO ops_supervisor_events
+                            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (now, "new_hire_detected", bounty_id, title, old_status,
+                             status_now, json.dumps({"payout_status": payout_status,
+                                                     "payout_amount_cents": payout_amount})))
+                        new_hires += 1
                     old_payload_row = conn.execute(
                         "SELECT payload_json FROM ops_bounty_lifecycle WHERE bounty_id=?",
                         (bounty_id,)
