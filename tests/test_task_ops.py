@@ -211,3 +211,36 @@ def test_no_purchase_needed_language_is_not_mistaken_for_a_purchase_requirement(
     }
     result = task_ops._classify(task)
     assert not any("out-of-pocket payment" in x for x in result["blockers"])
+
+
+
+def test_task_requiring_public_social_posting_is_blocked():
+    task = {
+        "id": "social-1",
+        "title": "Research competitors and publish on X",
+        "description": "Find competing projects, publish the analysis, and share it on X.",
+        "reward": "6000000",
+        "chainId": 8453,
+        "mode": "bounty",
+        "submissionCount": 2,
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["recommendation"] == "blocked until verified"
+    assert any("external social publishing" in x for x in result["blockers"])
+
+
+def test_high_competition_low_value_task_requires_manual_review():
+    task = {
+        "id": "crowded-1",
+        "title": "Research a public company",
+        "description": "Find public sources and summarize the company.",
+        "reward": "5000000",
+        "chainId": 8453,
+        "mode": "bounty",
+        "submissionCount": 100,
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["recommendation"] == "manual review required"
+    assert any("High competition for a low unit reward" in x for x in result["blockers"])
