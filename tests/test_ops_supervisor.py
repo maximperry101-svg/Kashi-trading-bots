@@ -196,6 +196,38 @@ class BountyWorkPacketTests(unittest.TestCase):
         self.assertFalse(packet["submission_enabled"])
 
 
+
+    def test_approved_submission_payload_is_text_only_and_idempotent(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "email-submit", "status": "claimed",
+            "title": "Draft Tilesview AI Visualizer Outreach Email",
+            "description": (
+                "Write one concise outreach email for tile and flooring manufacturers and their "
+                "supply-chain businesses, introducing Tilesview.ai's AI room visualizer and inviting "
+                "recipients to book a demo."
+            ),
+            "verification": (
+                "Submit one email draft with a subject line and body. The email introduces "
+                "Tilesview.ai's AI room visualizer and includes a clear invitation to book a demo."
+            ),
+        })
+        first = bounty_ops._build_approved_submission_payload("email-submit", packet)
+        second = bounty_ops._build_approved_submission_payload("email-submit", packet)
+        self.assertEqual(first, second)
+        self.assertEqual(first["idempotency_key"], "taskops-owner-submit:email-submit:v1")
+        self.assertEqual(first["deliverables"][0]["type"], "text")
+        self.assertIn("Subject:", first["deliverables"][0]["data"]["text"])
+
+    def test_approved_submission_blocks_pdf_required_and_unsupported_tasks(self):
+        pen = bounty_ops._build_work_packet({
+            "_id": "pen-submit", "status": "claimed",
+            "title": "Create A Premium Pen Sales Package",
+            "description": "Deliver a premium pen sales package in a clean Google Doc or PDF.",
+            "verification": "Submit one clean Google Doc or PDF with pitch, script, value propositions and pricing strategy.",
+        })
+        self.assertIsNone(bounty_ops._build_approved_submission_payload("pen-submit", pen))
+        self.assertIsNone(bounty_ops._build_approved_submission_payload("unknown", {"status": "manual_scope_review"}))
+
 class BountyBidCopyTests(unittest.TestCase):
     def test_bid_copy_does_not_promise_an_unverified_24_hour_deadline(self):
         note = bounty_ops._bid_note({

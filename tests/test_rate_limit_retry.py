@@ -24,8 +24,9 @@ class RetryWindowTests(unittest.TestCase):
     def test_missing_provider_retry_returns_none(self):
         self.assertIsNone(retry_cooldown_minutes("daily request limit exceeded"))
 
-    def test_retry_is_capped_at_one_day(self):
-        self.assertEqual(retry_cooldown_minutes("retry in 48h"), 1440)
+    def test_retry_honors_provider_windows_up_to_seven_days(self):
+        self.assertEqual(retry_cooldown_minutes("retry in 48h"), 2880)
+        self.assertEqual(retry_cooldown_minutes("retry in 240h"), 10080)
 
     def test_persisted_pause_is_shortened_to_explicit_provider_window(self):
         conn = db()

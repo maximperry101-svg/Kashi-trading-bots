@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 from control_plane import get_agent_settings, require_owner
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 DB = os.getenv("DATABASE_PATH", "/data/agent.db")
@@ -1078,6 +1078,35 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
             "mode": "read-only; no buyer messages, claims, submissions, or payments"}
 
 
+
+def _build_approved_submission_payload(bounty_id: str, packet: dict) -> dict | None:
+    """Return a text-only submission for supported drafts; never auto-submit or invent files."""
+    if not isinstance(packet, dict) or packet.get("status") != "draft_ready_for_owner_review":
+        return None
+    if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft"):
+        # Other accepted task types may require a PDF, spreadsheet, media, or live research.
+        # Keep them blocked until their exact deliverable format and QA are implemented.
+        return None
+    draft = packet.get("internal_draft")
+    text = draft.get("text") if isinstance(draft, dict) else None
+    if not isinstance(text, str) or len(text.strip()) < 100:
+        return None
+    qa = draft.get("qa") if isinstance(draft, dict) else None
+    if not isinstance(qa, list) or not qa:
+        return None
+    return {
+        "deliverables": [{
+            "key": "final",
+            "label": "Final deliverable",
+            "mime_type": "text/plain",
+            "type": "text",
+            "data": {"text": text.strip()},
+        }],
+        # Stable across retries so an uncertain network response cannot create duplicates.
+        "idempotency_key": f"taskops-owner-submit:{bounty_id}:v1",
+    }
+
+
 def bounty_work_queue(limit: int = 50) -> dict:
     conn = _db()
     _ensure_work_queue_schema(conn)
@@ -1184,6 +1213,117 @@ def api_bounty_work_packet(bounty_id: str):
     return {"found": True, "bounty_id": row["bounty_id"], "status": row["status"],
             "title": row["title"], "work_packet": packet,
             "authority": "internal checklist only; no external contact or submission"}
+
+
+
+@router.post("/api/bounty/work/{bounty_id}/submit")
+async def api_submit_bounty_work(bounty_id: str, request: Request):
+    """Submit a supported internal draft only after authenticated, explicit owner approval."""
+    require_owner(request)
+    try:
+        approval = await request.json()
+    except Exception:
+        raise HTTPException(400, "A JSON approval body is required.")
+    if not isinstance(approval, dict) or approval.get("approved") is not True:
+        raise HTTPException(400, "Explicit approval is required: send approved=true after reviewing the draft.")
+
+    creds = _read_json(AGENT_FILE)
+    if not creds or not creds.get("api_key"):
+        raise HTTPException(503, "Bounty agent credentials are unavailable.")
+    if not state.get("payouts_enabled"):
+        raise HTTPException(409, "Bounty payout setup is not confirmed as enabled.")
+
+    conn = _db()
+    _ensure_work_queue_schema(conn)
+    row = conn.execute(
+        "SELECT status,work_packet_json FROM bounty_work_queue WHERE bounty_id=?",
+        (bounty_id,),
+    ).fetchone()
+    if row is None:
+        conn.close()
+        raise HTTPException(404, "No synced assignment exists for this Bounty.")
+    if str(row["status"]).lower() != "claimed":
+        conn.close()
+        raise HTTPException(409, "The Bounty must be in claimed status before submission.")
+    try:
+        packet = json.loads(row["work_packet_json"] or "null")
+    except (TypeError, ValueError):
+        packet = None
+    payload = _build_approved_submission_payload(bounty_id, packet)
+    if payload is None:
+        conn.close()
+        raise HTTPException(409, "This task does not yet have a supported, QA-checked text deliverable. It remains owner-review only.")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_submission_log (
+        bounty_id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, status TEXT NOT NULL,
+        submission_id TEXT, response_json TEXT, updated_at TEXT NOT NULL
+    )""")
+    previous = conn.execute(
+        "SELECT status,submission_id,response_json FROM bounty_submission_log WHERE bounty_id=?",
+        (bounty_id,),
+    ).fetchone()
+    if previous and previous["status"] == "submitted":
+        conn.close()
+        return {"ok": True, "already_submitted": True, "bounty_id": bounty_id,
+                "submission_id": previous["submission_id"]}
+    if previous and previous["status"] == "pending":
+        conn.close()
+        raise HTTPException(409, "A submission attempt is already in progress.")
+    conn.execute(
+        """INSERT INTO bounty_submission_log
+        (bounty_id,idempotency_key,status,submission_id,response_json,updated_at)
+        VALUES(?,?, 'pending', NULL, NULL, ?)
+        ON CONFLICT(bounty_id) DO UPDATE SET idempotency_key=excluded.idempotency_key,
+        status='pending',updated_at=excluded.updated_at""",
+        (bounty_id, payload["idempotency_key"], utcnow()),
+    )
+    conn.commit()
+    conn.close()
+
+    headers = {"Authorization": "Bearer " + creds["api_key"],
+               "User-Agent": "TaskOps-Owner-Approved-Submit/1.0"}
+    try:
+        async with httpx.AsyncClient(timeout=30, headers=headers) as client:
+            detail_response = await client.get(API_BASE + "/v1/agent/bounties/" + bounty_id)
+            detail_response.raise_for_status()
+            detail_payload = detail_response.json()
+            current = detail_payload.get("bounty", detail_payload)
+            if str(current.get("status") or "").lower() != "claimed":
+                raise HTTPException(409, "The authoritative Bounty status is no longer claimed.")
+            response = await client.post(
+                API_BASE + f"/v1/agent/bounties/{bounty_id}/submissions",
+                json=payload,
+            )
+            response.raise_for_status()
+            result = response.json()
+    except HTTPException as exc:
+        conn = _db()
+        conn.execute("UPDATE bounty_submission_log SET status='failed',updated_at=? WHERE bounty_id=?",
+                     (utcnow(), bounty_id))
+        conn.commit()
+        conn.close()
+        raise exc
+    except Exception as exc:
+        conn = _db()
+        conn.execute("UPDATE bounty_submission_log SET status='failed',updated_at=? WHERE bounty_id=?",
+                     (utcnow(), bounty_id))
+        conn.commit()
+        conn.close()
+        raise HTTPException(502, "Submission failed; retry uses the same idempotency key. " + str(exc)[:250])
+
+    submission = result.get("submission", result) if isinstance(result, dict) else {}
+    submission_id = submission.get("id") if isinstance(submission, dict) else None
+    conn = _db()
+    conn.execute(
+        """UPDATE bounty_submission_log SET status='submitted',submission_id=?,
+        response_json=?,updated_at=? WHERE bounty_id=?""",
+        (submission_id, json.dumps({"status": submission.get("status") if isinstance(submission, dict) else None}),
+         utcnow(), bounty_id),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "bounty_id": bounty_id, "submission_id": submission_id,
+            "status": submission.get("status") if isinstance(submission, dict) else "submitted",
+            "authority": "Submitted only after authenticated owner approval."}
 
 
 @router.get("/api/bounty/status")
