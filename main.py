@@ -33,6 +33,8 @@ TEAM={
 }
 OVERSEER_POLICY={"mode":"rule_based","description":"Monitors each trader independently; no forecasts, no forced trades, no historical edits.","min_confidence":0.60,"min_edge":0.12,"max_open_exposure_per_agent":10.0}
 
+def openai_api_enabled():
+ return os.getenv("OPENAI_API_ENABLED","false").strip().lower() in ("1","true","yes","on")
 def now(): return datetime.now(timezone.utc).isoformat()
 def db():
  os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
@@ -164,6 +166,9 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
 async def run_research_director():
  """Daily read-only strategic review; recommendations only, no authority to act."""
  global client, OPENAI_KEY_CONFIGURED
+ if not openai_api_enabled():
+  OPENAI_KEY_CONFIGURED=False
+  return {"ran":False,"reason":"OpenAI API disabled by owner-controlled setting"}
  api_key=os.getenv("OPENAI_API_KEY","").strip()
  OPENAI_KEY_CONFIGURED=bool(api_key)
  if not api_key: return {"ran":False,"reason":"OpenAI key unavailable"}
@@ -241,7 +246,7 @@ async def run_cycle():
  global client, OPENAI_KEY_CONFIGURED
  running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"; running["last_error"]=None
  # Refresh the secret at cycle start instead of relying only on import-time state.
- api_key=os.getenv("OPENAI_API_KEY","").strip()
+ api_key=os.getenv("OPENAI_API_KEY","").strip() if openai_api_enabled() else ""
  OPENAI_KEY_CONFIGURED=bool(api_key)
  client=AsyncOpenAI(api_key=api_key) if api_key else None
  try:
