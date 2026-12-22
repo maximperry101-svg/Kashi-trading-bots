@@ -787,6 +787,7 @@ def _ensure_work_queue_schema(conn) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(bounty_work_queue)")}
     if "work_packet_json" not in columns:
         conn.execute("ALTER TABLE bounty_work_queue ADD COLUMN work_packet_json TEXT")
+    conn.commit()
 
 
 async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
