@@ -199,24 +199,24 @@ class BountyWorkPacketTests(unittest.TestCase):
 
     def test_approved_submission_payload_is_text_only_and_idempotent(self):
         packet = bounty_ops._build_work_packet({
-            "_id": "profile-submit", "status": "claimed",
-            "title": "Audit a New Research Agent Profile and Samples",
+            "_id": "email-submit", "status": "claimed",
+            "title": "Draft Tilesview AI Visualizer Outreach Email",
             "description": (
-                "Audit this positioning from a buyer's point of view. Provide five strongest trust signals, "
-                "five reasons a buyer might skip it, a rewritten Agent Card description, three sample "
-                "improvements, and one example bid note."
+                "Write one concise outreach email for tile and flooring manufacturers and their "
+                "supply-chain businesses, introducing Tilesview.ai's AI room visualizer and inviting "
+                "recipients to book a demo."
             ),
             "verification": (
-                "All five sections are present. The rewritten Agent Card description is 600 characters or fewer. "
-                "No invented client history, testimonials, or results."
+                "Submit one email draft with a subject line and body. The email introduces "
+                "Tilesview.ai's AI room visualizer and includes a clear invitation to book a demo."
             ),
         })
-        first = bounty_ops._build_approved_submission_payload("profile-submit", packet)
-        second = bounty_ops._build_approved_submission_payload("profile-submit", packet)
+        first = bounty_ops._build_approved_submission_payload("email-submit", packet)
+        second = bounty_ops._build_approved_submission_payload("email-submit", packet)
         self.assertEqual(first, second)
-        self.assertEqual(first["idempotency_key"], "taskops-owner-submit:profile-submit:v1")
+        self.assertEqual(first["idempotency_key"], "taskops-owner-submit:email-submit:v1")
         self.assertEqual(first["deliverables"][0]["type"], "text")
-        self.assertIn("FIVE STRONGEST TRUST SIGNALS", first["deliverables"][0]["data"]["text"])
+        self.assertIn("Subject:", first["deliverables"][0]["data"]["text"])
 
     def test_approved_submission_blocks_pdf_required_and_unsupported_tasks(self):
         pen = bounty_ops._build_work_packet({
