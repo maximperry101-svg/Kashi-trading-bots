@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from control_plane import get_agent_settings
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
@@ -403,6 +404,10 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
         scan["recent_decisions"].append({"title": str(title)[:120], "outcome": outcome, "reason": reason})
         scan["recent_decisions"] = scan["recent_decisions"][-15:]
 
+    owner_settings = get_agent_settings("bounty-bidder")
+    if not owner_settings.get("enabled") or not owner_settings.get("auto_bid"):
+        scan["halt_reason"] = "Auto-bidding is disabled in owner controls."
+        return
     if not AUTO_BID_ENABLED:
         scan["halt_reason"] = "Auto-bidding is disabled by configuration."
         return
@@ -673,8 +678,13 @@ async def scan_bounties() -> dict:
 
 async def bounty_worker():
     while True:
-        await scan_bounties()
-        await asyncio.sleep(POLL_SECONDS)
+        settings = get_agent_settings('bounty-bidder')
+        if settings.get('enabled') and settings.get('research'):
+            await scan_bounties()
+            await asyncio.sleep(POLL_SECONDS)
+        else:
+            state.update({'state': 'paused', 'error': None, 'mode': 'paused by owner controls'})
+            await asyncio.sleep(60)
 
 
 def bounty_status(limit: int = 50) -> dict:
