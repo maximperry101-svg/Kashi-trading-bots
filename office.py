@@ -174,7 +174,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 @media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/watchdog">System Watchdog ↗</a> <a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
 <main class="wrap">
 <section class="console" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
