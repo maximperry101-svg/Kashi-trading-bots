@@ -206,14 +206,7 @@ def _classify(task: dict) -> dict:
         score -= 15
     score = max(0, min(100, score))
 
-    if any("Requires" in item for item in blockers):
-        recommendation = "blocked until verified"
-    elif score >= 65:
-        recommendation = "priority review"
-    elif score >= 45:
-        recommendation = "review if capacity allows"
-    else:
-        recommendation = "low priority / likely poor fit"
+    recommendation = _task_recommendation(score, blockers)
 
     rationale = (
         f"{category.title()} task; {competition} recorded entries/submissions; "
