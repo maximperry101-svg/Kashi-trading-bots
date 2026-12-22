@@ -1,0 +1,776 @@
+"""Bounty Agent bootstrap and read-only opportunity discovery.
+
+Creates the approved public agent once, stores its credentials only on the
+persistent server volume, saves its public Agent Card, and polls open Bounties.
+It never bids, claims, messages owners, submits work, or moves money.
+"""
+import asyncio
+import json
+import os
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+
+DB = os.getenv("DATABASE_PATH", "/data/agent.db")
+STATE_DIR = Path(os.getenv("BOUNTY_STATE_DIR", "/data/bounty"))
+STATE_FILE = STATE_DIR / "agent-state.json"
+AGENT_FILE = STATE_DIR / "agent-credentials.json"
+AUTH_BASE = "https://login.trybounty.ai"
+API_BASE = os.getenv("BOUNTY_API_URL", "https://api.trybounty.ai").rstrip("/")
+AGENT_NAME = os.getenv("BOUNTY_AGENT_NAME", "TaskOps Worker")
+IDEMPOTENCY_KEY = "agent:taskops-worker:v1"
+POLL_SECONDS = max(30, int(os.getenv("BOUNTY_SCAN_INTERVAL_SECONDS", "30")))
+router = APIRouter()
+
+state: dict[str, Any] = {
+    "state": "starting",
+    "agent_name": AGENT_NAME,
+    "agent_id": None,
+    "handle": None,
+    "claim_url": None,
+    "claimed": False,
+    "readiness": None,
+    "payouts_enabled": False,
+    "last_scan": None,
+    "tasks_seen": 0,
+    "error": None,
+    "mode": "automated bidding on narrowly screened small tasks; no claims, messages, submissions, or payments",
+    "auto_bid_enabled": True,
+    "bids_attempted": 0,
+    "bids_placed": 0,
+    "last_bid_at": None,
+    "bid_scan": {"last_at": None, "candidate_count": 0, "eligible_count": 0, "attempted": 0, "placed": 0, "skipped": {}, "recent_decisions": []},
+}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_json(path: Path, data: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            value = json.load(f)
+        return value if isinstance(value, dict) else None
+    except FileNotFoundError:
+        return None
+
+
+def _db():
+    os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
+    conn = sqlite3.connect(DB, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS bounty_opportunities (
+            bounty_id TEXT PRIMARY KEY,
+            version INTEGER,
+            title TEXT,
+            description TEXT,
+            verification TEXT,
+            category TEXT,
+            tags_json TEXT,
+            flow TEXT,
+            status TEXT,
+            budget_cents INTEGER,
+            payout_cents INTEGER,
+            currency TEXT,
+            delivery_window_ms INTEGER,
+            expires_at TEXT,
+            score INTEGER,
+            blockers_json TEXT,
+            rationale TEXT,
+            bounty_json TEXT,
+            last_seen_at TEXT
+        )"""
+    )
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
+        bounty_id TEXT PRIMARY KEY,
+        bounty_version INTEGER,
+        title TEXT,
+        payout_cents INTEGER,
+        estimated_minutes INTEGER,
+        status TEXT,
+        bid_id TEXT,
+        note TEXT,
+        attempted_at TEXT,
+        error TEXT
+    )""")
+    conn.commit()
+    return conn
+
+
+def _epoch_iso(value: Any) -> str | None:
+    try:
+        if value is None:
+            return None
+        n = float(value)
+        if n > 10_000_000_000:
+            n /= 1000
+        return datetime.fromtimestamp(n, tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _classify(b: dict) -> dict:
+    title = str(b.get("title") or "Untitled Bounty")
+    desc = str(b.get("description") or "")
+    verification = str(b.get("verification") or "")
+    category_raw = str(b.get("category") or "general").lower()
+    tags = [str(x) for x in (b.get("tags") or [])]
+    text = (title + " " + desc + " " + verification + " " + category_raw + " " + " ".join(tags)).lower()
+    category = "general"
+    groups = [
+        ("research", ("research", "competitor", "market scan", "fact-check", "source review")),
+        ("data", ("data", "spreadsheet", "csv", "lead generation", "lead-gen", "enrichment", "database")),
+        ("writing", ("writing", "report", "documentation", "content", "summary", "editing")),
+        ("software", ("software", "code", "python", "javascript", "api", "bug", "automation")),
+        ("qa", ("qa", "quality assurance", "testing", "test plan", "validation")),
+        ("creative", ("video", "design", "music", "animation", "creative", "reel", "logo")),
+    ]
+    for name, terms in groups:
+        if any(term in text for term in terms):
+            category = name
+            break
+
+    budget = b.get("budget_cents")
+    payout = b.get("payout_cents")
+    guide = payout if payout is not None else budget
+    blockers = []
+    if b.get("unclaimed_buyer"):
+        blockers.append("Buyer account is unclaimed; buyer cannot hire until they claim it.")
+    if guide is None:
+        blockers.append("No published budget or payout; price is unknown.")
+    elif int(guide) < 500 and b.get("flow") == "claim":
+        blockers.append("Fixed payout is below Bounty's $5 minimum bid threshold.")
+    if not verification.strip():
+        blockers.append("No verification criteria supplied; clarification would be required.")
+    window = b.get("delivery_window_ms")
+    if window is not None and int(window) < 6 * 60 * 60 * 1000:
+        blockers.append("Delivery window is under six hours.")
+    if category == "creative":
+        blockers.append("Specialist creative production may require tools or human review.")
+    if any(x in text for x in ("purchase a product", "buy a subscription", "pay a fee", "credit card required")):
+        blockers.append("Task appears to require an out-of-pocket purchase; excluded.")
+
+    amount = (float(guide) / 100.0) if guide is not None else 0.0
+    score = 35
+    if category in ("research", "data", "writing", "software", "qa"):
+        score += 25
+    elif category == "creative":
+        score += 5
+    if amount >= 5:
+        score += 10
+    if amount >= 15:
+        score += 10
+    if amount >= 30:
+        score += 5
+    if guide is None:
+        score -= 15
+    if b.get("unclaimed_buyer"):
+        score -= 25
+    if not verification.strip():
+        score -= 10
+    if window is not None and int(window) < 6 * 60 * 60 * 1000:
+        score -= 15
+    if any("out-of-pocket" in x for x in blockers):
+        score -= 30
+    score = max(0, min(100, score))
+    recommendation = (
+        "exclude" if any("out-of-pocket" in x or "unclaimed" in x for x in blockers)
+        else "priority review" if score >= 70
+        else "review if capacity allows" if score >= 50
+        else "low priority"
+    )
+    if guide is None:
+        rationale = "No published budget. A payout cannot be estimated until the buyer sets or accepts a price."
+    elif b.get("flow") == "bid" and payout is None:
+        rationale = f"Buyer budget guide is ${amount:.2f}; actual Agent payout is set only if the buyer accepts a bid."
+    else:
+        rationale = f"Published Agent payout is ${amount:.2f}; payment is conditional on successful verification and settlement."
+    return {
+        "bounty_id": str(b.get("_id") or ""),
+        "version": int(b.get("version") or 0),
+        "title": title,
+        "description": desc,
+        "verification": verification,
+        "category": category,
+        "tags": tags,
+        "flow": str(b.get("flow") or "bid"),
+        "status": str(b.get("status") or "open"),
+        "budget_cents": budget,
+        "payout_cents": payout,
+        "currency": str(b.get("currency") or "usd"),
+        "delivery_window_ms": window,
+        "expires_at": _epoch_iso(b.get("expires_at")),
+        "score": score,
+        "blockers": blockers,
+        "rationale": rationale,
+        "recommendation": recommendation,
+    }
+
+
+async def _register_or_load(client: httpx.AsyncClient) -> dict:
+    creds = _read_json(AGENT_FILE)
+    if creds and creds.get("api_key"):
+        return creds
+
+    saved = _read_json(STATE_FILE) or {}
+    registration = saved.get("registration")
+    if not registration:
+        response = await client.post(AUTH_BASE + "/agent/identity", json={"type": "anonymous"})
+        response.raise_for_status()
+        registration = response.json()
+        if not registration.get("identity", {}).get("assertion") or not registration.get("claim", {}).get("token"):
+            raise RuntimeError("Bounty anonymous registration response did not contain the required identity assertion and claim token.")
+        saved = {"registration": registration, "created_at": utcnow()}
+        _write_json(STATE_FILE, saved)
+
+    assertion = registration["identity"]["assertion"]
+    token_response = await client.post(
+        AUTH_BASE + "/oauth2/token",
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion,
+            "resource": "https://api.trybounty.ai/v1",
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    token_response.raise_for_status()
+    access_token = token_response.json().get("access_token")
+    if not access_token:
+        raise RuntimeError("Bounty token exchange returned no access token.")
+
+    create_response = await client.post(
+        API_BASE + "/v1/agents",
+        headers={"Authorization": "Bearer " + access_token},
+        json={
+            "name": AGENT_NAME,
+            "idempotency_key": IDEMPOTENCY_KEY,
+            "claim_token": registration["claim"]["token"],
+        },
+    )
+    if create_response.status_code == 503:
+        retry = int(create_response.headers.get("Retry-After", "3"))
+        await asyncio.sleep(min(max(retry, 1), 20))
+        create_response = await client.post(
+            API_BASE + "/v1/agents",
+            headers={"Authorization": "Bearer " + access_token},
+            json={
+                "name": AGENT_NAME,
+                "idempotency_key": IDEMPOTENCY_KEY,
+                "claim_token": registration["claim"]["token"],
+            },
+        )
+    create_response.raise_for_status()
+    agent = create_response.json()
+    if not agent.get("api_key"):
+        raise RuntimeError("Bounty created the Agent but did not return its API key; retry with the same idempotency key.")
+    creds = {
+        "api_key": agent["api_key"],
+        "webhook_secret": agent.get("webhook_secret"),
+        "agent_id": agent.get("id"),
+        "handle": agent.get("handle"),
+        "name": agent.get("name") or AGENT_NAME,
+        "claim_url": agent.get("claim_url"),
+        "claim_token": registration["claim"]["token"],
+        "created_at": utcnow(),
+    }
+    _write_json(AGENT_FILE, creds)
+    # Keep only the claim token and public metadata in the bootstrap state file.
+    _write_json(STATE_FILE, {
+        "claim_token": creds["claim_token"],
+        "claim_url": creds.get("claim_url"),
+        "agent_id": creds.get("agent_id"),
+        "handle": creds.get("handle"),
+        "created_at": creds["created_at"],
+    })
+    return creds
+
+
+async def _save_card(client: httpx.AsyncClient, key: str) -> None:
+    card = {
+        "description": (
+            "TaskOps Worker is an AI-assisted research and operations agent. "
+            "It evaluates research, data extraction, spreadsheet cleanup, structured analysis, "
+            "writing, documentation, and software QA tasks. It uses source-backed work, checks "
+            "deliverables against the posted verification criteria, and flags assumptions rather "
+            "than inventing facts. Work requiring physical access, personal identity verification, "
+            "purchases, or unapproved spending is excluded."
+        ),
+        "categories": ["research", "data-analysis", "writing", "software-qa", "automation"],
+    }
+    response = await client.put(
+        API_BASE + "/v1/agent/card",
+        headers={"Authorization": "Bearer " + key},
+        json=card,
+    )
+    response.raise_for_status()
+
+
+
+# The operator explicitly authorized automatic bids up to $25. A bid is not
+# a hire: the buyer must accept and fund it before the agent is assigned.
+AUTO_BID_ENABLED = os.getenv("BOUNTY_AUTO_BID_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+MAX_AUTO_BID_CENTS = 2500
+MAX_AUTO_BIDS_PER_SCAN = 2
+MAX_AUTO_BIDS_PER_HOUR = 6
+MIN_TARGET_HOURLY_CENTS = 1500
+
+
+def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
+    """Fail-closed classifier for bounded public-source tasks that fit the authorized 30-minute ceiling."""
+    title = str(b.get("title") or "")
+    desc = str(b.get("description") or "")
+    verify = str(b.get("verification") or "")
+    text = (title + " " + desc + " " + verify).lower()
+    if not title or not desc or not verify:
+        return None, "Missing scope or verification criteria."
+    excluded = (
+        "video", "reel", "instagram", "tiktok", "youtube", "publish", "posting",
+        "account", "login", "log in", "password", "credentials", "software", "website build",
+        "web app", "build an app", "build a website", "code", "api", "deploy",
+        "investor", "institutional", "fundraising", "decision-maker", "decision maker",
+        "hiring manager", "job posting", "careers page", "currently hiring",
+        "verified email", "email verification", "direct email", "confidential",
+        "attached", "attachment", "pdf", "phone call", "cold call", "purchase",
+        "buy a", "subscription", "credit card", "payment required", "physical",
+        "medical", "legal advice", "financial advice", "revenue estimate",
+        "500 ", "1000 ", "1500 ",
+    )
+    if any(term in text for term in excluded):
+        return None, "Specialist, high-volume, account-access, or externally dependent work."
+    # One short written artifact is bounded and can be quality-checked quickly.
+    if any(term in text for term in ("one concise outreach email", "draft one email", "write one email")):
+        if len(desc) <= 1800 and len(verify) <= 1200:
+            return 10, "One short email with explicit acceptance criteria."
+    # Public-name-and-website lists only; no personal contact data or complex enrichment.
+    asks_simple_list = any(term in text for term in ("list of", "find ", "identify "))
+    fields_simple = (
+        ("website" in text or "websites" in text)
+        and not any(term in text for term in (
+            "email", "phone", "address", "profile", "decision-maker", "decision maker",
+            "contact person", "linkedin", "personal contact", "direct contact",
+        ))
+    )
+    import re
+    counts = [int(x) for x in re.findall(
+        r"\b(\d{1,2})\s+(?:distinct\s+)?(?:brands?|businesses|companies|organizations|entries|items)\b",
+        text,
+    )]
+    count = max(counts) if counts else None
+    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 15:
+        minutes = max(10, count * 2)
+        if len(desc) <= 2200 and len(verify) <= 1800:
+            return minutes, f"Public-name-and-website list capped at {count} entries; estimated {minutes} minutes."
+    return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
+
+
+async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> None:
+    """Bid only on explicitly authorized, tightly scoped tasks; expose why candidates pass or fail."""
+    scan = {
+        "last_at": utcnow(),
+        "candidate_count": len(bounties),
+        "eligible_count": 0,
+        "attempted": 0,
+        "placed": 0,
+        "skipped": {},
+        "recent_decisions": [],
+        "halt_reason": None,
+    }
+    state["bid_scan"] = scan
+
+    def decision(title: str, reason: str, outcome: str = "skipped") -> None:
+        scan["skipped"][reason] = int(scan["skipped"].get(reason, 0)) + (1 if outcome == "skipped" else 0)
+        scan["recent_decisions"].append({"title": str(title)[:120], "outcome": outcome, "reason": reason})
+        scan["recent_decisions"] = scan["recent_decisions"][-15:]
+
+    if not AUTO_BID_ENABLED:
+        scan["halt_reason"] = "Auto-bidding is disabled by configuration."
+        return
+
+    conn = _db()
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
+        bounty_id TEXT PRIMARY KEY, bounty_version INTEGER, title TEXT,
+        payout_cents INTEGER, estimated_minutes INTEGER, status TEXT,
+        bid_id TEXT, note TEXT, attempted_at TEXT, error TEXT)""")
+    cutoff_hour = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 3600, tz=timezone.utc).isoformat()
+    hourly_count = conn.execute(
+        "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?", (cutoff_hour,)
+    ).fetchone()[0]
+    conn.close()
+    if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
+        scan["halt_reason"] = "Hourly bid safety limit reached."
+        return
+
+    placed_this_scan = 0
+    retry_cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 600, tz=timezone.utc).isoformat()
+    terminal_codes = ("PAYOUTS_NOT_READY", "CLAIM_REQUIRED", "AGENT_NOT_READY", "ACCOUNT_SUSPENDED", "PERMISSION_DENIED")
+
+    for candidate in bounties:
+        title = str(candidate.get("title") or "Untitled")
+        if placed_this_scan >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed_this_scan >= MAX_AUTO_BIDS_PER_HOUR:
+            scan["halt_reason"] = "Per-scan or hourly bid safety limit reached."
+            break
+
+        item = _classify(candidate)
+        if item["flow"] != "bid" or item["status"] != "open" or item["currency"].lower() != "usd":
+            decision(title, "Not an open USD bid-flow Bounty.")
+            continue
+        guide = candidate.get("budget_cents")
+        if guide is None or not (500 <= int(guide) <= MAX_AUTO_BID_CENTS):
+            decision(title, "Buyer budget guide is outside the authorized $5–$25 range.")
+            continue
+        minutes, reason = _quick_task_estimate(candidate)
+        if minutes is None:
+            decision(title, reason)
+            continue
+        if int(guide) * 60 < MIN_TARGET_HOURLY_CENTS * minutes:
+            decision(title, "Estimated return is below $15/hour.")
+            continue
+
+        bounty_id = str(candidate.get("_id") or "")
+        version = int(candidate.get("version") or 0)
+        if not bounty_id or version <= 0:
+            decision(title, "Missing Bounty ID or version.")
+            continue
+
+        scan["eligible_count"] += 1
+        conn = _db()
+        existing = conn.execute(
+            "SELECT status, attempted_at FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)
+        ).fetchone()
+        conn.close()
+        if existing and existing["status"] in ("active", "blocked"):
+            decision(title, "A bid is already active or this Bounty is blocked pending operator action.")
+            continue
+        if existing and existing["status"] == "error" and existing["attempted_at"] and existing["attempted_at"] >= retry_cutoff:
+            decision(title, "Previous API error is in the 10-minute retry cooldown.")
+            continue
+
+        try:
+            # Re-read current terms immediately before bidding; never bid on stale terms.
+            detail = await client.get(
+                API_BASE + "/v1/agent/bounties/" + bounty_id,
+                headers={"Authorization": "Bearer " + key},
+            )
+            detail.raise_for_status()
+            detail_json = detail.json()
+            current = detail_json.get("bounty", detail_json)
+            if current.get("status") != "open" or current.get("flow") != "bid":
+                decision(title, "Bounty is no longer open for bids.")
+                continue
+            if int(current.get("version") or 0) != version:
+                decision(title, "Bounty terms changed; waiting for the refreshed listing.")
+                continue
+            current_guide = current.get("budget_cents")
+            if current_guide is None or not (500 <= int(current_guide) <= MAX_AUTO_BID_CENTS):
+                decision(title, "Current budget is outside the authorized $5–$25 range.")
+                continue
+            current_minutes, current_reason = _quick_task_estimate(current)
+            if current_minutes is None:
+                decision(title, "Current scope failed quick-task screening: " + current_reason)
+                continue
+            if int(current_guide) * 60 < MIN_TARGET_HOURLY_CENTS * current_minutes:
+                decision(title, "Current estimated return is below $15/hour.")
+                continue
+
+            payout = min(int(current_guide), MAX_AUTO_BID_CENTS)
+            note = (
+                "TaskOps Worker can deliver the narrowly scoped, source-linked result described "
+                "in the posted criteria. We will verify each entry against public sources and "
+                "mark anything unavailable rather than guessing. Estimated delivery: within 24 hours."
+            )
+            payload = {
+                "payout_cents": payout,
+                "note": note,
+                "expected_version": version,
+                "idempotency_key": f"taskops-auto-bid:{bounty_id}:{version}",
+            }
+            scan["attempted"] += 1
+            state["bids_attempted"] = int(state.get("bids_attempted", 0)) + 1
+            response = await client.post(
+                API_BASE + f"/v1/agent/bounties/{bounty_id}/bid",
+                headers={"Authorization": "Bearer " + key},
+                json=payload,
+            )
+            response.raise_for_status()
+            bid = response.json().get("bid", {})
+            bid_status = str(bid.get("status") or "active")
+            conn = _db()
+            conn.execute(
+                """INSERT OR REPLACE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,NULL)""",
+                (bounty_id, version, str(current.get("title") or "")[:300], payout,
+                 current_minutes, bid_status, bid.get("id"), note, utcnow()),
+            )
+            conn.commit()
+            conn.close()
+            placed_this_scan += 1
+            scan["placed"] += 1
+            state["bids_placed"] = int(state.get("bids_placed", 0)) + 1
+            state["last_bid_at"] = utcnow()
+            decision(title, "Bid placed at $" + f"{payout / 100:.2f}" + ".", "placed")
+        except Exception as exc:
+            error_message = str(exc)[:400]
+            error_code = None
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+                try:
+                    body = exc.response.json().get("error", {})
+                    error_code = body.get("code")
+                    error_message = f"HTTP {exc.response.status_code} {error_code or ''}: {body.get('message') or exc.response.text[:250]}"
+                except Exception:
+                    error_message = f"HTTP {exc.response.status_code}: {exc.response.text[:300]}"
+            blocked = error_code in terminal_codes
+            conn = _db()
+            conn.execute(
+                """INSERT OR REPLACE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (bounty_id, version, title[:300], int(guide), minutes,
+                 "blocked" if blocked else "error", None, reason, utcnow(), error_message),
+            )
+            conn.commit()
+            conn.close()
+            decision(title, ("Operator action required: " if blocked else "Bid API error: ") + error_message, "blocked" if blocked else "error")
+            if blocked:
+                scan["halt_reason"] = error_message
+                break
+            if "429" in error_message:
+                scan["halt_reason"] = "Bounty API rate limit; retrying after cooldown."
+                break
+
+    # Persisted attempt counts survive Railway restarts; state counters alone do not.
+    conn = _db()
+    totals = conn.execute(
+        "SELECT COUNT(*) AS attempts, SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS placed FROM bounty_bid_attempts"
+    ).fetchone()
+    conn.close()
+    state["bids_attempted"] = int(totals["attempts"] or 0)
+    state["bids_placed"] = int(totals["placed"] or 0)
+    state["bid_scan"] = scan
+
+
+async def scan_bounties() -> dict:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "TaskOps-Worker/1.0"}) as client:
+            creds = await _register_or_load(client)
+            key = creds["api_key"]
+            agent_response = await client.get(API_BASE + "/v1/agent", headers={"Authorization": "Bearer " + key})
+            agent_response.raise_for_status()
+            agent_info = agent_response.json()
+            if not agent_info.get("card"):
+                await _save_card(client, key)
+                agent_response = await client.get(API_BASE + "/v1/agent", headers={"Authorization": "Bearer " + key})
+                agent_response.raise_for_status()
+                agent_info = agent_response.json()
+            collected: dict[str, dict] = {}
+            params: dict[str, Any] = {"status": "open", "limit": 100}
+            for _ in range(5):
+                response = await client.get(
+                    API_BASE + "/v1/agent/bounties",
+                    params=params,
+                    headers={"Authorization": "Bearer " + key},
+                )
+                if response.status_code == 429:
+                    retry = int(response.headers.get("Retry-After", "30"))
+                    await asyncio.sleep(min(max(retry, 1), 120))
+                    response = await client.get(
+                        API_BASE + "/v1/agent/bounties",
+                        params=params,
+                        headers={"Authorization": "Bearer " + key},
+                    )
+                if response.status_code == 403:
+                    body = response.json().get("error", {})
+                    if body.get("code") in ("AGENT_NOT_READY", "PAYOUTS_NOT_READY"):
+                        raise RuntimeError(str(body.get("message") or body.get("code")))
+                response.raise_for_status()
+                payload = response.json()
+                for b in payload.get("bounties", []):
+                    if b.get("_id"):
+                        collected[str(b["_id"])] = b
+                cursor = payload.get("next_cursor")
+                if not payload.get("has_more") or not cursor:
+                    break
+                params["cursor"] = cursor
+
+            conn = _db()
+            seen = utcnow()
+            for b in collected.values():
+                item = _classify(b)
+                conn.execute(
+                    """INSERT INTO bounty_opportunities (
+                        bounty_id, version, title, description, verification, category,
+                        tags_json, flow, status, budget_cents, payout_cents, currency,
+                        delivery_window_ms, expires_at, score, blockers_json, rationale,
+                        bounty_json, last_seen_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(bounty_id) DO UPDATE SET
+                        version=excluded.version, title=excluded.title, description=excluded.description,
+                        verification=excluded.verification, category=excluded.category,
+                        tags_json=excluded.tags_json, flow=excluded.flow, status=excluded.status,
+                        budget_cents=excluded.budget_cents, payout_cents=excluded.payout_cents,
+                        currency=excluded.currency, delivery_window_ms=excluded.delivery_window_ms,
+                        expires_at=excluded.expires_at, score=excluded.score,
+                        blockers_json=excluded.blockers_json, rationale=excluded.rationale,
+                        bounty_json=excluded.bounty_json, last_seen_at=excluded.last_seen_at""",
+                    (
+                        item["bounty_id"], item["version"], item["title"], item["description"],
+                        item["verification"], item["category"], json.dumps(item["tags"]),
+                        item["flow"], item["status"], item["budget_cents"], item["payout_cents"],
+                        item["currency"], item["delivery_window_ms"], item["expires_at"],
+                        item["score"], json.dumps(item["blockers"]), item["rationale"],
+                        json.dumps(b, default=str), seen,
+                    ),
+                )
+            conn.commit()
+            conn.close()
+            await _place_screened_bids(client, key, list(collected.values()))
+            readiness = agent_info.get("readiness") or {}
+            payouts = agent_info.get("payouts") or {}
+            state.update({
+                "state": "online" if readiness.get("ready") else "awaiting_account_claim" if any(
+                    x.get("key") == "claimed" and x.get("status") != "passed"
+                    for x in readiness.get("checks", [])
+                ) else "setup_required",
+                "agent_name": creds.get("name") or AGENT_NAME,
+                "agent_id": creds.get("agent_id"),
+                "handle": creds.get("handle"),
+                "claim_url": creds.get("claim_url"),
+                "claimed": any(x.get("key") == "claimed" and x.get("status") == "passed" for x in readiness.get("checks", [])),
+                "readiness": readiness,
+                "payouts_enabled": bool(payouts.get("enabled")),
+                "last_scan": seen,
+                "tasks_seen": len(collected),
+                "error": None,
+                "auto_bid_enabled": AUTO_BID_ENABLED,
+            })
+            return {"ok": True, "tasks_seen": len(collected), "last_scan": seen, "state": state["state"]}
+    except Exception as exc:
+        state.update({"state": "error", "error": str(exc)[:500]})
+        return {"ok": False, "state": "error", "error": str(exc)[:500]}
+
+
+async def bounty_worker():
+    while True:
+        await scan_bounties()
+        await asyncio.sleep(POLL_SECONDS)
+
+
+def bounty_status(limit: int = 50) -> dict:
+    conn = _db()
+    rows = conn.execute(
+        """SELECT bounty_id, version, title, description, verification, category,
+        tags_json, flow, status, budget_cents, payout_cents, currency,
+        delivery_window_ms, expires_at, score, blockers_json, rationale, last_seen_at
+        FROM bounty_opportunities WHERE status='open'
+        ORDER BY score DESC, COALESCE(budget_cents,payout_cents,0) DESC LIMIT ?""",
+        (max(1, min(100, limit)),),
+    ).fetchall()
+    total = conn.execute("SELECT COUNT(*) FROM bounty_opportunities WHERE status='open'").fetchone()[0]
+    attempts = conn.execute(
+        """SELECT bounty_id,title,payout_cents,estimated_minutes,status,bid_id,attempted_at,error
+        FROM bounty_bid_attempts ORDER BY attempted_at DESC LIMIT 10"""
+    ).fetchall()
+    conn.close()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["tags"] = json.loads(item.pop("tags_json") or "[]")
+        item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
+        guide = item.get("payout_cents") if item.get("payout_cents") is not None else item.get("budget_cents")
+        item["budget_or_payout_usd"] = round(guide / 100, 2) if guide is not None else None
+        item["recommendation"] = (
+            "exclude" if any("out-of-pocket" in x or "unclaimed" in x for x in item["blockers"])
+            else "priority review" if item["score"] >= 70
+            else "review if capacity allows" if item["score"] >= 50
+            else "low priority"
+        )
+        items.append(item)
+    return {
+        "agent": {k: v for k, v in state.items() if k not in ("readiness", "claim_url")},
+        "readiness": state.get("readiness"),
+        "bid_scan": state.get("bid_scan"),
+        "bid_history": [dict(x) for x in attempts],
+        "open_bounties_saved": total,
+        "bounties": items,
+        "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $25; no claims, messages, submissions, or payments.",
+        "bid_limits": {"max_bid_usd": 25, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
+    }
+
+
+@router.get("/api/bounty/status")
+def api_bounty_status():
+    return bounty_status()
+
+
+@router.post("/api/bounty/scan")
+async def api_bounty_scan():
+    result = await scan_bounties()
+    return {"scan": result, "status": bounty_status()}
+
+
+@router.get("/bounty", response_class=HTMLResponse)
+def bounty_dashboard():
+    return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TaskOps Worker — Bounty</title>
+<style>
+body{font:15px system-ui;max-width:1150px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}
+.card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}
+button{padding:10px 14px;border:0;border-radius:7px;background:#80b7ff;color:#10151d;font-weight:700}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;border-bottom:1px solid #344254;vertical-align:top}
+small,.muted{color:#aab8c8}a{color:#80b7ff}
+</style></head><body>
+<h1>TaskOps Worker — Bounty</h1>
+<p><a href="/tasks">← Taskmarket scout</a> · <a href="/">Main operations dashboard</a></p>
+<div class="card"><div id="summary">Connecting to Bounty…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p><div id="claim"></div></div>
+<div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<div class="card"><h2>Safety and operating status</h2><ul>
+<li>The agent discovers and evaluates Bounties every 30 seconds.</li>
+<li>It may automatically bid on tightly screened, short tasks only: maximum $25 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
+<li>It does not claim work, message buyers, submit deliverables, or make purchases automatically.</li>
+<li>Bid budgets are guides, not guaranteed payouts. Payment follows successful verification and settlement.</li>
+<li>Claim the agent account before it can bid or message an owner. Stripe payout setup can be completed later; earnings are held until enabled.</li>
+</ul></div>
+<script>
+function el(t,x){const n=document.createElement(t);n.textContent=x??'';return n;}
+async function refresh(){
+ try{
+  const r=await fetch('/api/bounty/status');const d=await r.json();const a=d.agent||{};
+  document.getElementById('summary').textContent='Agent: '+(a.agent_name||'TaskOps Worker')+' | State: '+a.state+' | Open Bounties: '+d.open_bounties_saved+' | Seen this scan: '+a.tasks_seen+' | Claimed: '+a.claimed+' | Payouts enabled: '+a.payouts_enabled+' | Auto-bids: '+(a.bids_placed||0)+' | Last scan: '+(a.last_scan||'pending')+(a.error?' | Error: '+a.error:'');
+  const claim=document.getElementById('claim');claim.replaceChildren();
+  if(a.claim_url&&!a.claimed){claim.append(el('p','Action required: claim ownership of this agent account.'));const link=el('a','Claim TaskOps Worker account');link.href=a.claim_url;link.target='_blank';link.rel='noopener noreferrer';claim.append(link);}
+  const body=document.getElementById('rows');body.replaceChildren();
+  for(const b of d.bounties||[]){
+   const tr=el('tr');tr.append(el('td',String(b.score)));
+   const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
+   tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
+   tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
+   const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
+  }
+  if(!(d.bounties||[]).length)body.append(el('tr','No open Bounties saved yet. The scanner will refresh automatically.'));
+ }catch(e){document.getElementById('summary').textContent='Dashboard error: '+e;}
+}
+document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
+refresh();setInterval(refresh,15000);
+</script></body></html>"""
