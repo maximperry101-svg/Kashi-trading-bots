@@ -105,9 +105,9 @@ def pwa_icon():
 @router.get("/sw.js")
 def pwa_service_worker():
     script = """
-const CACHE='ai-hq-shell-v2';
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg']))));
-self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key))))));
+const CACHE='ai-hq-shell-v3';
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg'])).then(()=>self.skipWaiting())));
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('ai-hq-shell-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url);
  if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
@@ -120,7 +120,7 @@ self.addEventListener('fetch',event=>{
 def ai_headquarters():
     return r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080c1b"><meta name="description" content="AI operations command center"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/app-icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/app-icon.svg">
-<title>AI Headquarters · Vice City</title>
+<title>AI Headquarters · Command Center v3</title>
 <style>
 :root{color-scheme:dark;--bg:#080c1b;--panel:#111a32;--line:#34466c;--text:#f5f4ff;--muted:#a8b2ce;--cyan:#4ce7f3;--pink:#ff4fc8;--gold:#ffd37d;--green:#78efb3;--red:#ff849e}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#27204d 0,#0a1023 52%,#080c1b 100%);color:var(--text);font:14px system-ui,-apple-system,Segoe UI,sans-serif}
@@ -169,24 +169,36 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .chat{margin-top:12px;border-top:1px solid #34466c;padding-top:12px}.chatlog{min-height:80px;max-height:220px;overflow:auto;background:#0b1226;border-radius:9px;padding:10px;margin:9px 0}
 .bubble{padding:8px 10px;border-radius:9px;margin:6px 0;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.bubble.user{background:#24345b;margin-left:auto}.bubble.agent{background:#292044;border:1px solid #59406f}
 .chatrow{display:flex;gap:8px}.chatrow input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:9px;padding:12px}
-.disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}\n.owner-login{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.owner-login input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:8px;padding:10px}.control-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin-top:10px}.control-agent{background:#0b1226;border:1px solid #34466c;border-radius:9px;padding:10px}.control-agent strong{display:block;margin-bottom:6px;color:#f4d9ff}.control-switch{display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:12px;border-bottom:1px solid #263451}.control-switch input{accent-color:#ff4fc8;width:18px;height:18px}.control-note{font-size:11px;color:var(--gold);margin-top:8px}
+.disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}
+.owner-login{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.owner-login input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:8px;padding:10px}.control-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin-top:10px}.control-agent{background:#0b1226;border:1px solid #34466c;border-radius:9px;padding:10px}.control-agent strong{display:block;margin-bottom:6px;color:#f4d9ff}.control-switch{display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:12px;border-bottom:1px solid #263451}.control-switch input{accent-color:#ff4fc8;width:18px;height:18px}.control-note{font-size:11px;color:var(--gold);margin-top:8px}
 @media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.owner-grid{grid-template-columns:1fr}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:160px 15px 24px;gap:14px}.office{min-height:750px}.lower{grid-template-columns:1fr}.sun{width:140px;height:140px}}
 @media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
+/* Command Center v3: mobile-first controls, live revenue, compact operations floor. */
+[hidden]{display:none!important}html{scroll-behavior:smooth;scroll-padding-top:120px}body{background:radial-gradient(ellipse at top right,#252044 0,transparent 55%),#080c1b}
+header{position:sticky;top:0;z-index:3;background:#0b1125f5;border-bottom:1px solid #374263;backdrop-filter:blur(16px);padding:12px 20px}
+header h1{font-size:clamp(18px,4.5vw,28px);letter-spacing:.025em}.top-actions{gap:7px}.top-actions button{min-height:44px}
+.primary{background:var(--cyan);color:#071422;border-color:var(--cyan);font-weight:800}.primary:hover{border-color:white}
+.quicknav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.quicknav a{padding:9px 13px;border:1px solid #34466c;border-radius:9px;background:#111a32;text-decoration:none;font-weight:650;font-size:12px}
+.console{background:linear-gradient(145deg,#151e38,#10162a);border-color:#34466c;padding:16px}.stats{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}.stat{padding:14px;border-radius:12px}.stat:first-child{border-color:#34765f;background:#102b2a}.stat:first-child b{color:var(--green);font-size:30px}.owner-card{padding:14px}.owner-card h3{color:var(--cyan)}
+#ownerPanel{scroll-margin-top:140px;border-color:#58769c}.authbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}.authbar h3{margin:0}.owner-login input{min-height:48px}.control-note{overflow-wrap:anywhere}.owner-login button{min-height:48px}
+.office{min-height:0;background:linear-gradient(180deg,#302047 0,#9e4c79 22%,#ed956f 31%,#20233d 32%,#11182f 100%)}.floor{padding:104px 20px 24px;gap:14px}.desk{min-height:130px;box-shadow:0 4px 0 #090e20,0 9px 14px #070b1d88}.desklabel{bottom:21px}.desk:after{height:5px;bottom:9px}.employee{min-height:80px}.agent-summary{font-size:11px;color:#a8b2ce;line-height:1.4;margin-top:4px}.employee:focus-visible{outline:2px solid var(--cyan);border-radius:6px}.state{color:var(--muted)}.state.running{color:var(--green)}.state.warn{color:var(--gold)}.state.error{color:var(--red)}.sun{width:100px;height:100px;top:50px}
+.detail{padding:12px;align-items:center}.dialog{max-height:calc(100dvh - 24px);overscroll-behavior:contain}.chatrow input{font-size:16px}.chatstatus{line-height:1.5}.chat-signin{margin-top:8px}.version{font-size:10px;color:var(--muted);letter-spacing:.1em}
+@media(max-width:600px){header{padding:10px 12px;gap:8px}.top-actions{width:100%}.top-actions button{flex:1;padding:9px 8px;font-size:12px}.quicknav{gap:6px}.quicknav a{flex:1;text-align:center;padding:9px 6px}.console{padding:10px;margin-top:6px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:11px}.stat b{font-size:20px}.stat:first-child b{font-size:26px}.floor{grid-template-columns:1fr;padding:88px 10px 16px;gap:9px}.desk{min-height:113px;padding:9px}.desklabel{font-size:9px;bottom:12px}.desk:after{display:none}.officebar{font-size:11px;padding:10px}.officebar .badge{font-size:10px}.owner-login{flex-direction:column}.owner-login button{width:100%}.detail{padding:6px}.dialog{padding:14px;max-height:calc(100dvh - 12px)}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/watchdog">System Watchdog ↗</a> <a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
-<main class="wrap">
-<section class="console" id="console" aria-label="Owner operations dashboard">
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V3</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
+<main class="wrap"><nav class="quicknav" aria-label="Workspaces"><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="/command">Command</a></nav>
+<section class="console open" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
 <div class="stats">
-<div class="stat"><span>Confirmed payouts</span><b id="paid">$0.00</b></div>
+<div class="stat"><span>Confirmed payouts</span><b id="paid">—</b></div>
 <div class="stat"><span>Active workers</span><b id="active">—</b></div>
 <div class="stat"><span>Bids placed</span><b id="bids">—</b></div>
 <div class="stat"><span>Hires detected</span><b id="hires">—</b></div>
 <div class="stat"><span>Completed jobs</span><b id="completed">—</b></div>
 <div class="stat"><span>Saved opportunities</span><b id="opps">—</b></div>
 <div class="stat"><span>Paper positions</span><b id="trades">—</b></div>
-<div class="stat"><span>Recorded API spend</span><b id="apicost">$0.00</b></div>
+<div class="stat"><span>Recorded API spend</span><b id="apicost">—</b></div>
 <div class="stat"><span>Last update</span><b id="updated" style="font-size:15px">Connecting…</b></div>
 </div>
 <div class="owner-grid">
@@ -196,10 +208,10 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 <div class="owner-card"><h3>Paper trading</h3><div id="paperstats" class="muted">Loading…</div></div>
 </div>
 <div class="muted" style="font-size:12px;margin-top:10px">Payouts count only confirmed successful transfers. Bids and hires are pipeline activity, not revenue. Paper-trading balances are simulated. API spend is the app's recorded estimate, not a complete Railway bill.</div>
-<div class="owner-card" style="margin-top:12px"><h3>Owner controls · permission manager</h3>
+<div class="owner-card" id="ownerPanel" style="margin-top:12px"><div class="authbar"><h3>Owner controls · permission manager</h3><button id="ownerLogout" hidden>Sign out</button></div><p id="ownerSession" class="control-note" role="status">Checking sign-in…</p>
 <div class="muted" style="font-size:12px">Sign in to change real worker switches. Changes are saved on the server and checked by worker loops. External spending, customer contact, live trading, assignment submission, and fund movement remain blocked.</div>
 <div id="ownerLogin"><form class="owner-login" id="ownerLoginForm"><input id="ownerPassword" type="password" maxlength="256" placeholder="Owner control password" autocomplete="current-password" required><button type="submit" id="ownerLoginButton">Unlock controls</button></form><div id="ownerAuthStatus" class="control-note">Owner authentication is required to change permissions or use agent chat.</div></div>
-<div id="ownerControls" hidden></div><div class="control-note">Morgan is designated as coordinator, but agent-to-agent task dispatch is not implemented yet. Do not treat that responsibility as active until the dispatch engine is built and tested.</div></div>
+<p class="muted" style="font-size:12px">Forgot the password? In Railway → Kalshi Paper Lab Staging → Variables, set a new OWNER_CONTROL_PASSWORD and deploy. Never share the password in chat.</p><div id="ownerControls" hidden></div><div class="control-note">Morgan is designated as coordinator, but agent-to-agent task dispatch is not implemented yet. Do not treat that responsibility as active until the dispatch engine is built and tested.</div></div>
 </section>
 <section class="office" aria-label="Animated AI office">
 <div class="sun"></div><div class="skyline"></div><div class="palms"><div class="palm left"></div><div class="palm right"></div></div>
@@ -211,24 +223,24 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 <section class="panel"><h3>How to interact</h3><p class="muted">Tap an employee to inspect their live status and open a private AI chat. Replies use the current Railway snapshot and are read-only: agents cannot be instructed to bid, trade, contact customers, submit work, or spend money from this panel.</p><span class="badge">AI chat uses your existing OpenAI API billing when you send a question.</span></section>
 </div>
 </main>
-<div class="detail" id="detail"><div class="dialog">
+<div class="detail" id="detail"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dname">
 <button id="close" style="float:right">Close</button><h2 id="dname">Agent</h2><div class="muted" id="drole"></div><p id="dstate"></p>
 <div class="dialog-actions"><button id="askBtn">Open private chat</button><button id="dataBtn">Show live data</button></div>
 <div class="dialog-actions"><button id="capBtn">Capabilities & permissions</button></div><section id="capabilities" class="capabilities" hidden></section>
 <pre class="data" id="ddata" hidden></pre>
 <div class="chat" id="chat" hidden><strong>Private agent chat</strong><div class="disclosure">On-demand AI response. Uses the existing OpenAI API key and incurs API usage charges only when you send a message. Limit: 8 questions per agent per hour. This does not send messages outside this app.</div>
 <div class="chatlog" id="chatlog" aria-live="polite"><div class="muted">Ask about this agent's role, current status, recent activity, or blockers.</div></div>
-<form class="chatrow" id="chatform"><input id="chatinput" maxlength="1200" placeholder="Ask this agent a question…" autocomplete="off" required><button id="send" type="submit">Send question</button></form><div class="busymsg" id="chatstatus"></div></div>
+<form class="chatrow" id="chatform"><input id="chatinput" maxlength="1200" placeholder="Ask this agent a question…" autocomplete="off" required><button id="send" type="submit">Send question</button></form><div class="busymsg" id="chatstatus" role="status"></div><button id="chatSignin" class="chat-signin primary" hidden>Sign in to owner controls</button></div>
 </div></div>
 <script>
-const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={},ownerSettings={};let ownerToken=localStorage.getItem('ai_hq_owner_token')||'';
+const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={},ownerSettings={};let ownerToken='';try{ownerToken=localStorage.getItem('ai_hq_owner_token')||''}catch(e){}let refreshBusy=false,chatBusy=false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+Number(n||0).toFixed(2);
 function person(a){return '<div class="avatar '+(a.active?'busy':'idle')+'" style="--shirt:'+a.shirt+'"><i class="hair"></i><i class="head"></i><i class="body"></i><i class="legs"></i></div>'}
-function show(a){selected=a;$('dname').textContent=a.name;$('drole').textContent=a.role;$('dstate').textContent='Current status: '+a.state;$('ddata').textContent=JSON.stringify(a.data,null,2);$('ddata').hidden=true;$('chat').hidden=true;$('askBtn').textContent='Open private chat';$('detail').classList.add('open');renderChat()}
+function show(a){if(!a)return;selected=a;$('capabilities').hidden=true;$('chatstatus').textContent='';$('chatSignin').hidden=true;$('dname').textContent=a.name;$('drole').textContent=a.role;$('dstate').textContent='Current status: '+a.state;$('ddata').textContent=JSON.stringify(a.data,null,2);$('ddata').hidden=true;$('chat').hidden=true;$('askBtn').textContent='Open private chat';$('detail').classList.add('open');renderChat()}
 const CAPABILITIES={
 'market-scout':{can:['Scan public task listings and capture opportunities.','Classify scope, payout, deadlines, and eligibility.','Rank opportunities and flag missing requirements.'],cannot:['Place bids or accept assignments.','Contact buyers or submit deliverables.','Spend money or access private buyer accounts.'],expand:['Prepare source-backed research briefs and draft deliverables for internal review.','Run additional public-source research while the scanner is idle.','Create reusable templates and QA checklists.'],status:'Current code supports discovery and screening. The proposed expansion is not enabled yet.'},
-'bounty-bidder':{can:['Review public Bounty listings and score task fit.','Automatically bid only on tightly screened tasks within the existing approval limits: $5–$100, up to 2 per scan and 6 per hour.','Explain bid decisions and pipeline status.'],cannot:['Change her own code, permissions, budget, or system settings.','Message buyers, claim tasks, submit completed work, or move payouts.','Bid outside the configured limits or spend money.'],expand:['Independently prepare research, data lists, draft writing, and QA samples while waiting for a hire.','Run a broader internal opportunity-research queue across approved public sources.','Prepare a delivery plan and evidence checklist immediately after a hire.','Propose code/permission changes for owner approval rather than applying them herself.'],status:'Important: the current Bounty code can scan and place bounded bids, but it does not yet provide Jordan with an independent task-execution pipeline or live permission controls. These are proposed additions, not active abilities.'},
+'bounty-bidder':{can:['Review public Bounty listings and score task fit.','Automatically bid only on tightly screened tasks within the existing approval limits: $5–$100, up to 10 per scan, 20 per hour and 25 pending bids.','Explain bid decisions and pipeline status.'],cannot:['Change her own code, permissions, budget, or system settings.','Message buyers, claim tasks, submit completed work, or move payouts.','Bid outside the configured limits or spend money.'],expand:['Independently prepare research, data lists, draft writing, and QA samples while waiting for a hire.','Run a broader internal opportunity-research queue across approved public sources.','Prepare a delivery plan and evidence checklist immediately after a hire.','Propose code/permission changes for owner approval rather than applying them herself.'],status:'Important: the current Bounty code can scan and place bounded bids, but it does not yet provide Jordan with an independent task-execution pipeline or live permission controls. These are proposed additions, not active abilities.'},
 'supervisor':{can:['Monitor assignment, completion, and payout lifecycle data.','Flag blockers, errors, and missing payout setup.','Report operational status.'],cannot:['Accept assignments, deliver work, contact buyers, or move money.','Change worker permissions or system settings.'],expand:['Create prioritized internal work queues and assign tasks to workers after the execution layer exists.','Run delivery QA and escalation checks.'],status:'Currently a monitoring role; expansion requires real worker execution and authorization endpoints.'},
 'trader_fundamentals':{can:['Analyze public market facts and contract fundamentals for paper trading.','Produce probability estimates and PASS/YES/NO assessments.'],cannot:['Place real-money orders or move funds.','Change risk limits or access other traders’ private work.'],expand:['Research public evidence and write source-backed market briefs for internal review.'],status:'Paper-trading analysis only.'},
 'trader_rules':{can:['Review contract wording, settlement rules, deadlines, and exceptions.'],cannot:['Place real-money orders or change trading rules.'],expand:['Maintain a contract-rules reference and flag ambiguous settlement language.'],status:'Paper-trading analysis only.'},
@@ -237,11 +249,11 @@ const CAPABILITIES={
 };
 function renderCapabilities(a){const p=CAPABILITIES[a.id]||{can:['Role-specific live data is available in the agent snapshot.'],cannot:['No additional permissions are documented.'],expand:['Owner review required.'],status:'Capability details are not yet mapped.'};const list=(xs)=>'<ul>'+xs.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';$('capabilities').innerHTML='<h3>What this agent can do now</h3>'+list(p.can)+'<h3>Restrictions</h3>'+list(p.cannot)+'<h3>Potential capability upgrades</h3>'+list(p.expand)+'<div class="capnote">'+esc(p.status)+'</div><div class="capnote" style="margin-top:8px">No permissions are changed by viewing this panel. Any new external actions, spending, customer contact, or financial activity require explicit owner authorization and implementation.</div>';}
 function renderChat(){const h=historyByAgent[selected.id]||[];$('chatlog').innerHTML=h.length?h.map(m=>'<div class="bubble '+(m.role==='user'?'user':'agent')+'">'+esc(m.content)+'</div>').join(''):'<div class="muted">Ask about the agent role, current status, recent activity, or blockers.</div>';$('chatlog').scrollTop=$('chatlog').scrollHeight}
-function render(){ $('floor').innerHTML=roster.map(a=>'<div class="desk"><div class="employee" data-id="'+a.id+'">'+person(a)+'<div><div class="agentname">'+esc(a.name)+'</div><div class="role">'+esc(a.role)+'</div><div class="state">'+esc(a.state)+'</div></div></div><div class="desklabel">'+esc(a.desk)+'</div></div>').join('');
-document.querySelectorAll('.employee[data-id]').forEach(el=>el.addEventListener('click',()=>show(roster.find(a=>a.id===el.dataset.id))));
+function render(){ $('floor').innerHTML=roster.map(a=>'<div class="desk"><div class="employee" role="button" tabindex="0" data-id="'+esc(a.id)+'">'+person(a)+'<div><div class="agentname">'+esc(a.name)+'</div><div class="role">'+esc(a.role)+'</div><div class="state '+(/error|crash/i.test(a.state)?'error':a.active?'running':'warn')+'">'+esc(a.state)+'</div><div class="agent-summary">'+esc(a.summary||'')+'</div></div></div><div class="desklabel">'+esc(a.desk)+'</div></div>').join('');
+document.querySelectorAll('.employee[data-id]').forEach(el=>{const open=()=>show(roster.find(a=>a.id===el.dataset.id));el.addEventListener('click',open);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}})});
 }
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(url+' '+r.status);return r.json()}
-async function refresh(){try{
+async function refresh(){if(refreshBusy)return;refreshBusy=true;try{
 const results=await Promise.allSettled([get('/api/status'),get('/api/bounty/status'),get('/api/taskops/status'),get('/api/ops/supervisor')]);
 const status=results[0].status==='fulfilled'?results[0].value:{};
 const bounty=results[1].status==='fulfilled'?results[1].value:{};
@@ -256,8 +268,8 @@ roster=[
 {id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:!!controls.supervisor?.enabled&&!!controls.supervisor?.research&&['online','monitoring'].includes(sup.state),state:!controls.supervisor?.enabled?'Disabled by owner':sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
 ...traderAgents
 ];
-const paid=Number(sup.payouts_succeeded_cents||0)/100;
-$('paid').textContent=money(paid);
+const paid=sup.payouts_succeeded_cents==null?null:Number(sup.payouts_succeeded_cents)/100;
+$('paid').textContent=paid==null?'Unavailable':money(paid);
 $('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;
 $('bids').textContent=String(bountyAgent.bids_placed??'—');
 $('hires').textContent=String(sup.new_hires_detected??'—');
@@ -273,7 +285,7 @@ if(sup.last_error)attention.push('Supervisor error: '+sup.last_error);
 if(taskState.state==='error')attention.push('Opportunity scout reports an error.');
 if(status.config?.openai_key_configured===false)attention.push('Paper-trading worker reports its OpenAI key is not configured.');
 $('attention').innerHTML=attention.length?attention.map(x=>'<div class="owner-alert">'+esc(x)+'</div>').join(''):'<div class="owner-good">No reported alerts from connected sources.</div>';
-$('pipeline').innerHTML=[['Bids placed',bountyAgent.bids_placed??'—'],['Hires detected',sup.new_hires_detected??'—'],['Jobs completed',sup.completed_count??'—'],['Successful payouts',money(paid)],['Pending payout',money(Number(sup.payouts_pending_cents||0)/100)],['Held payout',money(Number(sup.payouts_held_cents||0)/100)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+$('pipeline').innerHTML=[['Bids placed',bountyAgent.bids_placed??'—'],['Hires detected',sup.new_hires_detected??'—'],['Jobs completed',sup.completed_count??'—'],['Successful payouts',paid==null?'Unavailable':money(paid)],['Pending payout',sup.payouts_pending_cents==null?'—':money(Number(sup.payouts_pending_cents)/100)],['Held payout',sup.payouts_held_cents==null?'—':money(Number(sup.payouts_held_cents)/100)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
 const paper=status.paper||{};
 $('paperstats').innerHTML=[['Simulated realized P&L','$'+Number(paper.realized_gross_pnl||0).toFixed(2)],['Open simulated exposure','$'+Number(paper.open_exposure||0).toFixed(2)],['Settled positions',paper.settled_count??'—'],['Recorded model API cost',status.config?.api_cost_actual_usd==null?'Not reported':'$'+Number(status.config.api_cost_actual_usd).toFixed(4)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
 $('updated').textContent=new Date().toLocaleTimeString();
@@ -284,44 +296,48 @@ const events=status.events||[];
 $('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';
 render();
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}finally{refreshBusy=false}}
 function ownerHeaders(){return ownerToken?{'Authorization':'Bearer '+ownerToken}:{}}
+function clearOwner(message){ownerToken='';try{localStorage.removeItem('ai_hq_owner_token')}catch(e){}$('ownerLogin').hidden=false;$('ownerControls').hidden=true;$('ownerLogout').hidden=true;$('ownerSession').textContent=message||'Owner session locked.';$('ownerAuthStatus').textContent=message||'Sign in to manage permissions.';}
+function jumpOwner(){document.activeElement?.blur();$('detail').classList.remove('open');$('console').classList.add('open');$('consoleBtn').setAttribute('aria-expanded','true');$('consoleBtn').textContent='Overview ▴';$('ownerPanel').scrollIntoView({block:'start'});}
+$('ownerJump').onclick=jumpOwner;$('chatSignin').onclick=jumpOwner;$('ownerLogout').onclick=()=>clearOwner('Signed out.');document.addEventListener('keydown',e=>{if(e.key==='Escape')$('detail').classList.remove('open')});
 function renderOwnerControls(data){
- ownerSettings=data.agents||{};$('ownerLogin').hidden=true;$('ownerControls').hidden=false;
+ ownerSettings=data.agents||{};$('ownerLogin').hidden=true;$('ownerControls').hidden=false;$('ownerLogout').hidden=false;$('ownerSession').textContent='Signed in · expires after 12 hours.';
  const names={'market-scout':'Morgan · Opportunity Scout','bounty-bidder':'Jordan · Bounty Bidder','supervisor':'Taylor · Operations Supervisor','trader_fundamentals':'Avery · Fundamentals','trader_rules':'Blake · Contract Rules','trader_quant':'Cameron · Quantitative','trader_contrarian':'Devon · Contrarian'};
  const labelsFor=id=>id.startsWith('trader_')?[['enabled','Worker enabled'],['research','Market data research'],['analysis','AI assessment'],['chat_enabled','Private agent chat']]:[['enabled','Worker enabled'],['research','Research / scanning'],['analysis','AI analysis'],['chat_enabled','Private agent chat']];
  $('ownerControls').innerHTML='<div class="control-grid">'+Object.entries(ownerSettings).map(([id,cfg])=>'<div class="control-agent"><strong>'+esc(names[id]||id)+'</strong>'+labelsFor(id).concat(id==='bounty-bidder'?[['auto_bid','Automatic bids (maximum $100 per bid)']]:[]).map(([key,label])=>'<label class="control-switch"><span>'+label+'</span><input type="checkbox" data-agent="'+esc(id)+'" data-setting="'+key+'" '+(cfg[key]?'checked':'')+'></label>').join('')+'</div>').join('')+'</div><div class="control-note">Changes are saved to the server and checked by worker loops. In-progress network requests may finish. Paper trading remains simulated only.</div>';
  document.querySelectorAll('#ownerControls input[data-agent]').forEach(el=>el.addEventListener('change',saveOwnerSetting));
 }
 async function loadOwnerSettings(){
- if(!ownerToken){$('ownerLogin').hidden=false;$('ownerControls').hidden=true;return;}
+ if(!ownerToken){clearOwner('Locked · sign in with your owner password.');return;}
  try{const r=await fetch('/api/owner/settings',{headers:ownerHeaders(),cache:'no-store'});if(!r.ok)throw new Error((await r.json()).detail||'Owner session expired');renderOwnerControls(await r.json());$('ownerAuthStatus').textContent='Owner controls unlocked. Session expires after 12 hours.';}
- catch(e){ownerToken='';localStorage.removeItem('ai_hq_owner_token');$('ownerLogin').hidden=false;$('ownerControls').hidden=true;$('ownerAuthStatus').textContent=e.message;}
+ catch(e){clearOwner(e.message);}
 }
 async function saveOwnerSetting(e){
  const el=e.currentTarget,id=el.dataset.agent,key=el.dataset.setting,value=el.checked;el.disabled=true;
- try{const r=await fetch('/api/owner/agents/'+encodeURIComponent(id),{method:'PUT',headers:{...ownerHeaders(),'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Could not save');ownerSettings[id]=d.settings;$('ownerAuthStatus').textContent='Saved '+id+' · '+key+'.';}
+ try{const r=await fetch('/api/owner/agents/'+encodeURIComponent(id),{method:'PUT',headers:{...ownerHeaders(),'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});const d=await r.json();if(r.status===401)clearOwner('Session expired. Sign in again.');if(!r.ok)throw new Error(d.detail||'Could not save');ownerSettings[id]=d.settings;$('ownerAuthStatus').textContent='Saved '+id+' · '+key+'.';}
  catch(err){el.checked=!value;$('ownerAuthStatus').textContent='Save failed: '+err.message;}
  finally{el.disabled=false;}
 }
 $('ownerLoginForm').addEventListener('submit',async e=>{
  e.preventDefault();const button=$('ownerLoginButton');button.disabled=true;$('ownerAuthStatus').textContent='Verifying…';
- try{const r=await fetch('/api/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('ownerPassword').value})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Login failed');ownerToken=d.token;localStorage.setItem('ai_hq_owner_token',ownerToken);$('ownerPassword').value='';await loadOwnerSettings();}
+ try{const r=await fetch('/api/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('ownerPassword').value})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Login failed');ownerToken=d.token;try{localStorage.setItem('ai_hq_owner_token',ownerToken)}catch(e){}$('ownerPassword').value='';await loadOwnerSettings();}
  catch(err){$('ownerAuthStatus').textContent=err.message;}
  finally{button.disabled=false;}
 });
-async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
-const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json',...ownerHeaders()},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
-catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
-finally{$('send').disabled=false;input.focus()}}
-$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+async function sendMessage(e){e.preventDefault();if(!selected||chatBusy)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+if(!ownerToken){$('chatstatus').textContent='Sign in to owner controls first. Your question has been kept.';$('chatSignin').hidden=false;return;}
+const agent=selected, h=historyByAgent[agent.id]||(historyByAgent[agent.id]=[]);chatBusy=true;$('send').disabled=true;$('chatSignin').hidden=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json',...ownerHeaders()},body:JSON.stringify({agent_id:agent.id,message:message,context:agent.data,history:h.slice(-8)})});const data=await r.json();if(r.status===401){clearOwner('Session expired. Sign in again.');$('chatSignin').hidden=false;}if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'user',content:message},{role:'assistant',content:data.answer});if(selected?.id===agent.id){if(input.value.trim()===message)input.value='';renderChat();$('chatstatus').textContent='Reply from '+data.model+'.';}}
+catch(err){if(selected?.id===agent.id)$('chatstatus').textContent='Could not get a reply: '+err.message+' Your question has been kept.';}
+finally{chatBusy=false;$('send').disabled=false}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Overview ▴':'Overview ▾'};
 $('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
 $('capBtn').onclick=()=>{if(!selected)return;const p=$('capabilities');p.hidden=!p.hidden;if(!p.hidden){renderCapabilities(selected);$('chat').hidden=true;$('ddata').hidden=true}};
-$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('capabilities').hidden=true;if(!ownerToken){$('chatSignin').hidden=false;$('chatstatus').textContent='Sign in to owner controls to use metered AI chat.'}else{$('chatinput').focus()}};
 $('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
 $('chatform').addEventListener('submit',sendMessage);refresh();loadOwnerSettings();setInterval(refresh,10000);
-if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{}));}
+if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).then(reg=>reg.update()).catch(()=>{}));}
 let installPrompt=null;const installButton=document.getElementById('installApp');
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;installButton.hidden=false;});
 installButton.addEventListener('click',async()=>{if(!installPrompt){installButton.textContent='Use browser menu → Install app';return;}installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;installButton.hidden=true;});
