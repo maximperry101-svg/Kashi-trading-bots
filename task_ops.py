@@ -165,6 +165,21 @@ def _classify(task: dict) -> dict:
         blockers.append("Requires an ERC-8004 worker identity.")
     if task.get("stakeRequired"):
         blockers.append("Requires a worker stake/deposit.")
+    if any(term in text for term in (
+        "use your own authorised payment method",
+        "use your own authorized payment method",
+        "out of pocket",
+        "out-of-pocket",
+        "spend your own money",
+        "purchase required",
+        "must purchase",
+    )):
+        blockers.append("Requires an out-of-pocket payment or purchase; do not proceed without explicit owner approval.")
+    if any(term in text for term in (
+        "wallet=0x", "workeraddress", "bsc wallet", "bind a wallet",
+        "on-chain transaction", "on chain transaction",
+    )):
+        blockers.append("Requires worker-wallet binding or an on-chain transaction; manual onboarding is required.")
     if category == "creative":
         blockers.append("Creative production task; specialist tooling and human review likely.")
     if any(term in text for term in ("three consecutive days", "recurring job", "cron", "daily execution")):
