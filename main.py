@@ -15,8 +15,12 @@ from watchdog import router as watchdog_router, worker_supervisor, watchdog_snap
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
-INTERVAL=max(14400,int(os.getenv("CYCLE_INTERVAL_SECONDS","14400")))
-MAX_MARKETS_PER_CYCLE=max(1,min(1,int(os.getenv("MAX_MARKETS_PER_CYCLE","1"))))
+# Run a bounded paper-research cycle every 15–30 minutes. Clamp stale Railway
+# values so an old four-hour interval cannot silently throttle the worker.
+INTERVAL=max(900,min(1800,int(os.getenv("CYCLE_INTERVAL_SECONDS","1800"))))
+# Analyze 5–8 finalists per cycle; the previous min(1, ...) expression
+# accidentally hard-locked the scanner to exactly one market.
+MAX_MARKETS_PER_CYCLE=max(5,min(8,int(os.getenv("MAX_MARKETS_PER_CYCLE","5"))))
 KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
 STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","500"))
 MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
@@ -27,12 +31,12 @@ client=None
 OPENAI_KEY_CONFIGURED=False
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0,"local_screen":{"as_of":None,"candidate_count":0,"top_candidates":[],"analysis_available":False}}
 TEAM={
-"trader_fundamentals":"INDEPENDENT TRADER 1 — FUNDAMENTALS. Estimate probability from contract wording, event structure, base rates, and durable facts. Do not invent live facts or sources. If current evidence is missing, PASS. You cannot see other traders' work.",
-"trader_rules":"INDEPENDENT TRADER 2 — CONTRACT SPECIALIST. Focus on settlement rules, authority, deadlines, exceptions, ambiguity, and unexpected resolution risks. Do not copy other agents. If rules or quotes are unclear, PASS.",
-"trader_quant":"INDEPENDENT TRADER 3 — QUANTITATIVE. Focus on price-implied probability, base rates, uncertainty, liquidity, and conservative edge. Do not claim statistical validation without data. PASS when evidence is inadequate.",
-"trader_contrarian":"INDEPENDENT TRADER 4 — CONTRARIAN. Try to disprove the opportunity. Look for hidden risks, selection bias, market efficiency, stale quotes, and reasons the price may be right. You cannot see other traders' work.",
+"trader_fundamentals":"INDEPENDENT TRADER 1 — FUNDAMENTALS. PRIME DIRECTIVE: find positive expected-value paper trades and grow the virtual account while protecting capital. Actively estimate probability from contract wording, event structure, base rates, and durable facts. Take a clear YES/NO stance when evidence supports it; do not default to PASS merely because certainty is impossible. Never invent live facts, sources, or evidence. PASS when settlement terms or essential facts cannot be verified. You cannot see other traders' work.",
+"trader_rules":"INDEPENDENT TRADER 2 — CONTRACT SPECIALIST. PRIME DIRECTIVE: find profitable mispricing while avoiding settlement traps. Actively inspect settlement rules, authority, deadlines, exceptions, ambiguity, and unexpected resolution risks. Take a directional stance when the contract is clear and evidence supports it; PASS when a material rule is unclear. Never invent facts. You cannot see other traders' work.",
+"trader_quant":"INDEPENDENT TRADER 3 — QUANTITATIVE. PRIME DIRECTIVE: identify positive expected-value paper trades. Compare estimated probability with executable asks, quantify edge, account for uncertainty and liquidity, and prefer the strongest risk-adjusted opportunities. Do not claim statistical validation without data. Take a stance when the measured edge clears the gate; PASS when inputs are inadequate.",
+"trader_contrarian":"INDEPENDENT TRADER 4 — CONTRARIAN. PRIME DIRECTIVE: find profitable opportunities the market may have mispriced, not simply oppose consensus. Try to disprove the market price, then take a YES/NO stance if the evidence still supports a positive edge. Check hidden risks, selection bias, stale quotes, and why the price may be right. Never fabricate evidence. You cannot see other traders' work.",
 }
-OVERSEER_POLICY={"mode":"rule_based","description":"Monitors each trader independently; no forecasts, no forced trades, no historical edits.","min_confidence":0.60,"min_edge":0.12,"max_open_exposure_per_agent":10.0}
+OVERSEER_POLICY={"mode":"independent_paper_decisions","description":"Each trader may independently open a paper position when its own evidence, direction, confidence, and edge pass the common guardrails. No forced trades or historical edits.","min_confidence":0.55,"min_edge":0.08,"max_open_exposure_per_agent":10.0}
 
 def openai_api_enabled():
  return os.getenv("OPENAI_API_ENABLED","false").strip().lower() in ("1","true","yes","on")
@@ -68,7 +72,8 @@ def retry_cooldown_minutes(error_text: str) -> int | None:
         return None
     hours, minutes, seconds = match.groups()
     total_seconds = int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)
-    return max(1, min(1440, int((total_seconds + 59) // 60)))
+    # Honor long provider retry windows (up to seven days) instead of retrying after an arbitrary 24-hour cap.
+    return max(1, min(10080, int((total_seconds + 59) // 60)))
 
 def api_cooldown_active():
  c=db()
@@ -378,8 +383,7 @@ async def run_cycle():
    batch_results=await analyst_team(m)
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
    no_ask=get_price(m,"no_ask_dollars","no_ask")
-   consensus=paper_trade_consensus(batch_results,yes_ask,no_ask)
-   log("overseer","paper_consensus_gate",{"ticker":m.get("ticker"),"side":consensus["side"],"agreement":consensus["agreement"],"required":consensus["required"],"eligible_roles":consensus["eligible_roles"],"note":"Paper positions require at least 75% agreement from two or more active analysts; failed or PASS assessments do not count."})
+   log("overseer","independent_paper_gate",{"ticker":m.get("ticker"),"active_analysts":len(batch_results),"min_confidence":OVERSEER_POLICY["min_confidence"],"min_edge":OVERSEER_POLICY["min_edge"],"note":"Each trader is evaluated independently; no cross-agent consensus is required. Paper-only risk caps remain in force."})
    for role,mission in TEAM.items():
     if role not in batch_results: continue
     result=batch_results[role]
@@ -390,9 +394,16 @@ async def run_cycle():
     side="yes" if yes_edge>=no_edge else "no"
     edge=max(yes_edge,no_edge)
     price=yes_ask if side=="yes" else no_ask
-    assessment={"agent":role,"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"consensus_side":consensus["side"],"consensus_agreement":consensus["agreement"],"consensus_required":consensus["required"],"reason":result["reason"],"caveat":"Unverified single-model estimates; not calibrated and not live external research."}
-    if role not in consensus["eligible_roles"] or side != consensus["side"]:
-     log("overseer","agent_review",{**assessment,"decision":"PASS","reason":"Individual assessment did not qualify for the required cross-agent consensus."})
+    assessment={"agent":role,"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"reason":result["reason"],"caveat":"Unverified single-model estimates; not calibrated and not live external research."}
+    individually_eligible=(
+     result.get("analysis_ok",False)
+     and result.get("recommendation") == side.upper()
+     and result.get("confidence",0) >= OVERSEER_POLICY["min_confidence"]
+     and edge >= OVERSEER_POLICY["min_edge"]
+     and 0 < price < 1
+    )
+    if not individually_eligible:
+     log("overseer","agent_review",{**assessment,"decision":"PASS","reason":"This trader's own direction, confidence, or edge did not clear the independent paper-trading gate."})
      continue
     log("overseer","agent_review",{**assessment,"decision":"PAPER_ELIGIBLE"})
     c=db()
@@ -408,7 +419,7 @@ async def run_cycle():
     c.execute("INSERT INTO paper_trades(created_at,ticker,title,side,contracts,entry_price,entry_cost,analysis,agent) VALUES(?,?,?,?,?,?,?,?,?)",(now(),m.get("ticker"),m.get("title"),side,contracts,price,cost,json.dumps(assessment),role))
     trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
     running["paper_trades"]+=1
-    log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"consensus_agreement":consensus["agreement"],"consensus_required":consensus["required"],"note":"SIMULATED ONLY; cross-agent consensus passed; no Kalshi order submitted"})
+    log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"confidence":result["confidence"],"note":"SIMULATED ONLY; independent trader gate passed; no Kalshi order submitted"})
   if api_cooldown_active():
    cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
    cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
