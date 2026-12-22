@@ -40,6 +40,7 @@ def db():
  c.execute("CREATE TABLE IF NOT EXISTS snapshots(ticker TEXT PRIMARY KEY,updated_at TEXT,data TEXT)")
  c.execute("CREATE TABLE IF NOT EXISTS app_state(key TEXT PRIMARY KEY,value TEXT)")
  c.execute("CREATE TABLE IF NOT EXISTS api_usage(id INTEGER PRIMARY KEY,ts TEXT,model TEXT,input_tokens INTEGER,output_tokens INTEGER,cost_usd REAL)")
+ c.execute("""CREATE TABLE IF NOT EXISTS research_reports(id INTEGER PRIMARY KEY,created_at TEXT,report_date TEXT UNIQUE,model TEXT,report_json TEXT,estimated_cost_usd REAL)""")
  c.commit(); return c
 def log(role,event,detail):
  c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,json.dumps(detail,default=str)[:16000])); c.commit(); c.close()
@@ -107,6 +108,55 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
  except Exception as e:
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in TEAM}
+
+async def run_research_director():
+ """Daily read-only strategic review; recommendations only, no authority to act."""
+ global client, OPENAI_KEY_CONFIGURED
+ api_key=os.getenv("OPENAI_API_KEY","").strip()
+ OPENAI_KEY_CONFIGURED=bool(api_key)
+ if not api_key: return {"ran":False,"reason":"OpenAI key unavailable"}
+ today=datetime.now(timezone.utc).date().isoformat()
+ c=db()
+ if c.execute("SELECT 1 FROM research_reports WHERE report_date=?",(today,)).fetchone():
+  c.close(); return {"ran":False,"reason":"Today's review already exists"}
+ spend=float(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)
+ if spend>=4.50:
+  c.close(); log("research_director","skipped_budget_guard",{"estimated_spend_usd":spend}); return {"ran":False,"reason":"API safety reserve reached"}
+ events=c.execute("SELECT ts,role,event,detail FROM events ORDER BY id DESC LIMIT 50").fetchall()
+ trades=c.execute("SELECT agent,ticker,title,side,entry_price,entry_cost,status,result,pnl FROM paper_trades ORDER BY id DESC LIMIT 30").fetchall()
+ stats={}
+ for role in TEAM:
+  row=c.execute("SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN status='settled' THEN pnl ELSE 0 END),0) pnl,COALESCE(SUM(CASE WHEN status='open' THEN entry_cost ELSE 0 END),0) exposure FROM paper_trades WHERE agent=?",(role,)).fetchone()
+  stats[role]=dict(row)
+ c.close()
+ evidence={"as_of_utc":now(),"recent_events":[{"ts":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events],"paper_trades":[dict(t) for t in trades],"agent_stats":stats,"rules":{"paper_only":True,"no_real_orders":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"api_budget_usd":5.0,"safety_pause_usd":4.50}}
+ item={"type":"object","additionalProperties":False,"properties":{
+  "name":{"type":"string"},"category":{"type":"string"},"thesis":{"type":"string"},"payer":{"type":"string"},"first_dollar_path":{"type":"string"},
+  "startup_cost_usd":{"type":"number"},"time_to_first_revenue_days":{"type":"number"},"automation":{"type":"string","enum":["low","medium","high"]},
+  "risk":{"type":"string","enum":["low","medium","high"]},"confidence":{"type":"number"},"validation_steps":{"type":"array","items":{"type":"string"}},"evidence_needed":{"type":"array","items":{"type":"string"}}},
+  "required":["name","category","thesis","payer","first_dollar_path","startup_cost_usd","time_to_first_revenue_days","automation","risk","confidence","validation_steps","evidence_needed"]}
+ schema={"type":"object","additionalProperties":False,"properties":{
+  "executive_summary":{"type":"string"},"system_health":{"type":"string"},"observations":{"type":"array","items":{"type":"string"}},
+  "opportunities":{"type":"array","items":item},"recommended_next_experiment":{"type":"string"},
+  "self_improvement_proposals":{"type":"array","items":{"type":"string"}},"approval_required":{"type":"array","items":{"type":"string"}},
+  "limitations":{"type":"array","items":{"type":"string"}}},
+  "required":["executive_summary","system_health","observations","opportunities","recommended_next_experiment","self_improvement_proposals","approval_required","limitations"]}
+ prompt=("You are the Research Director for a legal-income experimentation lab, not a trader. Review the evidence and find the fastest credible route to real revenue beyond prediction markets. Rank by probability of first revenue, time, startup cost, risk, automation, and human labor. Prefer low-cost tests verifiable in 1-3 days. Avoid generic ideas unless buyer, offer, channel, and test are concrete. Do not assume specialist skills, audience, or spare capital. Treat all estimates as hypotheses. You have NOT performed live web research: do not claim current demand/pricing or invent sources, customers, or sales. State what external evidence must be verified. Analyze weaknesses in the paper-trading experiment, but do not encourage more bets or weaken safeguards to create activity. You may recommend code changes but cannot trade, spend, subscribe, change risk limits, or deploy. JSON only. Evidence: "+json.dumps(evidence,default=str))
+ try:
+  client=AsyncOpenAI(api_key=api_key)
+  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=1600,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"research_director_report","strict":True,"schema":schema}})
+  report=json.loads((resp.output_text or "").strip())
+  usage=getattr(resp,"usage",None); it=int(getattr(usage,"input_tokens",0) or 0); ot=int(getattr(usage,"output_tokens",0) or 0)
+  cost=it*0.10/1000000+ot*0.50/1000000
+  c=db(); c.execute("INSERT OR REPLACE INTO research_reports(created_at,report_date,model,report_json,estimated_cost_usd) VALUES(?,?,?,?,?)",(now(),today,MODEL,json.dumps(report),cost))
+  if it or ot: c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,it,ot,cost))
+  c.commit(); c.close()
+  log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost})
+  return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost}
+ except Exception as e:
+  log("research_director","daily_review_failed",{"error":str(e)[:500]})
+  return {"ran":False,"reason":str(e)[:300]}
+
 async def settle_open_trades(markets):
  by_ticker={m.get("ticker"):m for m in markets}
  c=db(); rows=c.execute("SELECT * FROM paper_trades WHERE status='open'").fetchall()
