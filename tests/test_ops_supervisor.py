@@ -142,9 +142,16 @@ class BountyWorkPacketTests(unittest.TestCase):
             ),
         })
         self.assertEqual(packet["task_type"], "profile_sample_audit")
-        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(packet["status"], "draft_ready_for_owner_review")
         self.assertEqual(len(packet["acceptance_checklist"]), 5)
         self.assertIn("Do not invent client history", packet["evidence_policy"])
+        draft = packet["internal_draft"]
+        self.assertIn("FIVE STRONGEST TRUST SIGNALS", draft["text"])
+        self.assertIn("FIVE BIGGEST REASONS", draft["text"])
+        self.assertIn("THREE CONCRETE SAMPLE", draft["text"])
+        self.assertIn("$20 VERIFIED-LIST BOUNTY", draft["text"])
+        self.assertLessEqual(len(draft["agent_card_description"]), 600)
+        self.assertTrue(packet["owner_approval_required"])
         self.assertFalse(packet["submission_enabled"])
 
     def test_hired_email_packet_is_draft_only(self):
