@@ -129,6 +129,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 <div class="stat"><span>Saved opportunities</span><b id="opps">—</b></div>
 <div class="stat"><span>Paper positions</span><b id="trades">—</b></div>
 <div class="stat"><span>Recorded API spend</span><b id="apicost">$0.00</b></div>
+<div class="stat"><span>Last update</span><b id="updated" style="font-size:15px">Connecting…</b></div>
 </div>
 <div class="owner-grid">
 <div class="owner-card"><h3>Needs attention</h3><div id="attention" class="muted">Checking workers…</div></div>
