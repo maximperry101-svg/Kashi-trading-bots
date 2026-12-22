@@ -16,8 +16,9 @@ def test_missing_or_invalid_numeric_fields_fail_closed():
     assert main.get_price({}, "yes_ask_dollars") == 0.0
 
 
-def test_three_distinct_analyst_roles_exist():
-    assert set(main.TEAM) == {"researcher_a", "researcher_b", "contrarian"}
+def test_four_independent_trader_roles_exist():
+    assert set(main.TEAM) == {"trader_fundamentals", "trader_rules", "trader_quant", "trader_contrarian"}
+    assert len(set(main.TEAM.values())) == 4
 
 
 def test_source_contains_no_kalshi_order_submission():
