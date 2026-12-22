@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 from control_plane import get_agent_settings, require_owner
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 DB = os.getenv("DATABASE_PATH", "/data/agent.db")
