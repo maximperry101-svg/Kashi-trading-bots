@@ -328,10 +328,10 @@ async def _save_card(client: httpx.AsyncClient, key: str) -> None:
 
 
 
-# The operator explicitly authorized automatic bids up to $25. A bid is not
+# The operator explicitly authorized automatic bids up to $100. A bid is not
 # a hire: the buyer must accept and fund it before the agent is assigned.
 AUTO_BID_ENABLED = os.getenv("BOUNTY_AUTO_BID_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
-MAX_AUTO_BID_CENTS = 2500
+MAX_AUTO_BID_CENTS = 10000
 MAX_AUTO_BIDS_PER_SCAN = 2
 MAX_AUTO_BIDS_PER_HOUR = 6
 MIN_TARGET_HOURLY_CENTS = 1500
@@ -442,7 +442,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
             continue
         guide = candidate.get("budget_cents")
         if guide is None or not (500 <= int(guide) <= MAX_AUTO_BID_CENTS):
-            decision(title, "Buyer budget guide is outside the authorized $5–$25 range.")
+            decision(title, "Buyer budget guide is outside the authorized $5–$100 range.")
             continue
         minutes, reason = _quick_task_estimate(candidate)
         if minutes is None:
@@ -488,7 +488,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
                 continue
             current_guide = current.get("budget_cents")
             if current_guide is None or not (500 <= int(current_guide) <= MAX_AUTO_BID_CENTS):
-                decision(title, "Current budget is outside the authorized $5–$25 range.")
+                decision(title, "Current budget is outside the authorized $5–$100 range.")
                 continue
             current_minutes, current_reason = _quick_task_estimate(current)
             if current_minutes is None:
@@ -724,8 +724,8 @@ def bounty_status(limit: int = 50) -> dict:
         "bid_history": [dict(x) for x in attempts],
         "open_bounties_saved": total,
         "bounties": items,
-        "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $25; no claims, messages, submissions, or payments.",
-        "bid_limits": {"max_bid_usd": 25, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
+        "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $100; no claims, messages, submissions, or payments.",
+        "bid_limits": {"max_bid_usd": 100, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
     }
 
 
@@ -757,7 +757,7 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
 <li>The agent discovers and evaluates Bounties every 2 minutes.</li>
-<li>It may automatically bid on tightly screened, short tasks only: maximum $25 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
+<li>It may automatically bid on tightly screened, short tasks only: maximum $100 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
 <li>It does not claim work, message buyers, submit deliverables, or make purchases automatically.</li>
 <li>Bid budgets are guides, not guaranteed payouts. Payment follows successful verification and settlement.</li>
 <li>Claim the agent account before it can bid or message an owner. Stripe payout setup can be completed later; earnings are held until enabled.</li>
