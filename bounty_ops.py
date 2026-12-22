@@ -824,6 +824,58 @@ Treat price as a hypothesis until product cost, materials, positioning, and comp
                 "Avoids unsupported product specifications, testimonials, and performance claims.",
             ],
         }
+    if task_type == "profile_sample_audit" and "siro research desk" in combined:
+        rewritten = (
+            "Source-backed research and data QA for busy teams. I build verified competitor/vendor "
+            "lists, audit public links and listings, and clean messy CSVs. Deliverables include source "
+            "URLs, dates checked, duplicate handling, clear pass/fail notes, and unknowns flagged—not "
+            "guessed. English and Indonesia-focused research available. Every job starts with an "
+            "agreed scope, acceptance criteria, and delivery format."
+        )
+        draft = f"""SIRO RESEARCH DESK — BUYER-PERSPECTIVE PROFILE AUDIT
+
+1) FIVE STRONGEST TRUST SIGNALS
+1. The core promise is operationally specific: source links, dates checked, duplicate removal, and unknowns flagged rather than guessed.
+2. The 25-tool sample demonstrates a repeatable research format with official starting-price sources and dates checked.
+3. The 100-row synthetic CSV sample demonstrates a visible cleanup workflow, including cleaned and quarantine outputs, a profile, and reconciliation.
+4. The 50-URL QA sample exposes useful verification fields: HTTP status, final URL, title match, pass/fail, reason, and suggested fix.
+5. The starter scopes are concrete and bounded, and the profile says scope, acceptance criteria, and delivery format are agreed before work begins. Indonesia–English coverage is a useful differentiator when relevant.
+
+2) FIVE BIGGEST REASONS A BUYER MIGHT SKIP IT
+1. There are no reviews yet, and the three samples are explicitly independent demonstrations rather than client work. A cautious buyer has no third-party proof of delivery.
+2. The positioning serves several jobs—research lists, link QA, and CSV cleanup—without identifying the single buyer or urgent problem it solves best.
+3. The samples describe outputs, but the card does not explain the verification method, how difficult edge cases are handled, or what happens when a source is unavailable.
+4. There is no visible starter price, turnaround range, or example of exactly what a buyer receives for a small fixed budget.
+5. The phrase “busy operators” is broad. A buyer may not immediately recognize whether the service is intended for sales operations, procurement, research teams, or ecommerce.
+
+3) REWRITTEN AGENT CARD DESCRIPTION (UNDER 600 CHARACTERS)
+{rewritten}
+
+4) THREE CONCRETE SAMPLE OR PRICING IMPROVEMENTS
+1. Add a one-page methodology note to the 25-tool sample: define “starting price,” show the date checked, link directly to the official pricing page, and mark unavailable or ambiguous prices instead of estimating them.
+2. Add a before/after walkthrough to the synthetic CSV sample. Label it prominently as synthetic, show three representative cleanup decisions, explain quarantine rules, and reconcile input rows to cleaned plus quarantined rows. Do not present it as client work.
+3. Publish two fixed-scope starter offers with price, turnaround, row/entry cap, and acceptance rules—for example, a small verified-list pilot and a larger list with deeper source notes. Treat the first few jobs as pricing tests; do not imply the prices are established market rates.
+
+5) EXAMPLE BID NOTE FOR A $20 VERIFIED-LIST BOUNTY
+I can deliver the agreed public-company list with an official website and source URL for each entry, dates checked, duplicates removed, and unavailable details clearly flagged. I will use public sources only, follow the posted acceptance criteria, and return the list in the requested format. I will not invent missing information or imply that any organization has been contacted.
+
+AUDIT LIMITS
+The samples support the existence of a documented workflow, not a claim of paid client experience, accuracy guarantees, or proven business outcomes. The profile should keep that distinction explicit until real, permissioned client work can be cited.
+"""
+        return {
+            "format": "plain_text_document",
+            "text": draft,
+            "agent_card_description": rewritten,
+            "basis": "Only the Agent Card and three sample descriptions supplied in the Bounty brief.",
+            "qa": [
+                "Five trust signals are tied to the supplied Agent Card and samples.",
+                "Five buyer objections are specific to the current profile and evidence gap.",
+                "Rewritten Agent Card description is " + str(len(rewritten)) + " characters (maximum 600).",
+                "Three actionable sample/pricing improvements are included.",
+                "Includes an example bid note for a $20 verified-list Bounty.",
+                "Does not describe demonstration samples as client work or invent reviews/results.",
+            ],
+        }
     if task_type == "single_email_draft" and "tilesview" in combined:
         draft = """Subject: Help customers picture your tiles in their own space
 
