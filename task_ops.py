@@ -348,11 +348,15 @@ def task_status(limit: int = 30) -> dict:
     ).fetchone()
     conn.close()
 
-    # Keep historical rows for audit, but never show closed or expired work as actionable.
+    # Only listings observed in the latest successful scan are current; older open rows
+    # may have been delisted upstream and remain in SQLite for audit.
+    latest_scan = totals["last_scan"] or ""
     current_rows = [
         row for row in rows
-        if _is_current_open_task(row["status"], row["expires_at"])
+        if row["last_seen_at"] == latest_scan
+        and _is_current_open_task(row["status"], row["expires_at"])
     ]
+    snapshot_seen_count = sum(1 for row in rows if row["last_seen_at"] == latest_scan)
     tasks = []
     for row in current_rows[:max(1, min(100, limit))]:
         item = dict(row)
@@ -368,8 +372,9 @@ def task_status(limit: int = 30) -> dict:
         "automation": "Read-only discovery only. No wallet is configured; no task is claimed or submitted.",
         "tasks_total_in_database": totals["n"],
         "active_open_count": len(current_rows),
+        "snapshot_seen_count": snapshot_seen_count,
         "stale_saved_count": max(0, int(totals["n"]) - len(current_rows)),
-        "last_scan": scout_state.get("last_scan") or totals["last_scan"] or None,
+        "last_scan": scout_state.get("last_scan") or latest_scan or None,
         "tasks": tasks,
     }
 
@@ -422,7 +427,7 @@ function el(tag,txt){const n=document.createElement(tag);n.textContent=txt??'';r
 async function refresh(){
  const r=await fetch('/api/taskops/status');const d=await r.json();
  const s=d.status||{};
- document.getElementById('summary').textContent='State: '+s.state+' | Tasks scanned: '+s.tasks_seen+' | Active open listings: '+(d.active_open_count??s.eligible_candidates??0)+' | Historical/closed/expired: '+(d.stale_saved_count??0)+' | Last scan: '+(d.last_scan||'pending')+' | Mode: '+d.automation+(s.error?' | Error: '+s.error:'');
+ document.getElementById('summary').textContent='State: '+s.state+' | Tasks scanned: '+s.tasks_seen+' | Active open listings: '+(d.active_open_count??s.eligible_candidates??0)+' | Historical/closed/expired/not seen in latest scan: '+(d.stale_saved_count??0)+' | Last scan: '+(d.last_scan||'pending')+' | Mode: '+d.automation+(s.error?' | Error: '+s.error:'');
  const body=document.getElementById('rows');body.replaceChildren();
  for(const t of d.tasks||[]){
   const tr=el('tr');tr.append(el('td',String(t.score)));
