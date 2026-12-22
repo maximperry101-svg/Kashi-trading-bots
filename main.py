@@ -152,13 +152,13 @@ async def run_cycle():
    # A positive best bid is not required when both asks are usable.
    filter_counts["usable_quotes"]+=1
    candidates.append(m)
-   close_values=[]
-   for item in markets:
-    value=item.get("close_time") or item.get("expiration_time")
-    if value:
-     try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
-     except (TypeError,ValueError): pass
-   log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
+    close_values=[]
+    for item in markets:
+     value=item.get("close_time") or item.get("expiration_time")
+     if value:
+      try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
+      except (TypeError,ValueError): pass
+    log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
   # Limit LLM spend while scanning; prioritize markets with the most recent volume.
   candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),reverse=True)[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
@@ -177,8 +177,8 @@ async def run_cycle():
    high_conf=all(a["confidence"]>=0.55 for a in results)
    consensus=(spread<=0.20 and all(a["recommendation"]!="PASS" for a in results))
    analysis={"agents":results,"mean_probability_yes":round(mean,4),"probability_spread":round(spread,4),"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"caveat":"LLM estimates are unverified opinions, not calibrated probabilities or live external research."}
-    for result in results: log(result["role"],"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[])})
-    log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
+     for result in results: log(result["role"],"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[])})
+     log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
    if edge<MIN_EDGE or not high_conf or not consensus: continue
    if side=="yes":
     price=yes_ask
