@@ -374,7 +374,7 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     )
     import re
     counts = [int(x) for x in re.findall(
-        r"\b(\d{1,2})\s+(?:distinct\s+)?(?:brands?|businesses|companies|organizations|entries|items)\b",
+        r"\b(\d{1,2})\s+(?:(?:distinct|unique|small|local|public|qualified|potential)\s+){0,3}(?:brands?|businesses|companies|organizations|entries|items)\b",
         text,
     )]
     count = max(counts) if counts else None
@@ -388,6 +388,29 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
         if len(desc) <= 2200 and len(verify) <= 1800:
             return minutes, f"Public-name-and-website list capped at {count} entries; estimated {minutes} minutes."
     return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
+
+
+def _deadline_buffer_ok(bounty: dict, estimated_minutes: int) -> bool:
+    """Require at least a 2x time buffer when a buyer publishes a delivery window."""
+    window_ms = bounty.get("delivery_window_ms")
+    if window_ms is None:
+        return True
+    try:
+        return int(window_ms) >= max(1, int(estimated_minutes)) * 60_000 * 2
+    except (TypeError, ValueError):
+        return False
+
+
+def _bid_note(bounty: dict) -> str:
+    """Describe only the verified scope and avoid promising a deadline the listing may not allow."""
+    title = str(bounty.get("title") or "the requested task").strip()
+    return (
+        "TaskOps Worker can deliver the narrowly scoped result for "
+        + title[:140]
+        + " using public, source-linked evidence. We will check each item against "
+        "the posted verification criteria and mark unavailable information rather than guessing. "
+        "Delivery will follow the Bounty's posted deadline."
+    )
 
 
 async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> None:
@@ -453,6 +476,9 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
         if minutes is None:
             decision(title, reason)
             continue
+        if not _deadline_buffer_ok(candidate, minutes):
+            decision(title, "Delivery window is too short for the estimated work plus a 2x safety buffer.")
+            continue
         if int(guide) * 60 < MIN_TARGET_HOURLY_CENTS * minutes:
             decision(title, "Estimated return is below $15/hour.")
             continue
@@ -499,16 +525,15 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
             if current_minutes is None:
                 decision(title, "Current scope failed quick-task screening: " + current_reason)
                 continue
+            if not _deadline_buffer_ok(current, current_minutes):
+                decision(title, "Current delivery window is too short for the estimated work plus a 2x safety buffer.")
+                continue
             if int(current_guide) * 60 < MIN_TARGET_HOURLY_CENTS * current_minutes:
                 decision(title, "Current estimated return is below $15/hour.")
                 continue
 
             payout = min(int(current_guide), MAX_AUTO_BID_CENTS)
-            note = (
-                "TaskOps Worker can deliver the narrowly scoped, source-linked result described "
-                "in the posted criteria. We will verify each entry against public sources and "
-                "mark anything unavailable rather than guessing. Estimated delivery: within 24 hours."
-            )
+            note = _bid_note(current)
             payload = {
                 "payout_cents": payout,
                 "note": note,

@@ -9,6 +9,41 @@ os.environ["DATABASE_PATH"] = os.path.join(_TMP.name, "fresh.db")
 os.environ["BOUNTY_STATE_DIR"] = os.path.join(_TMP.name, "bounty")
 
 import ops_supervisor
+import bounty_ops
+
+
+class BountyBidCopyTests(unittest.TestCase):
+    def test_bid_copy_does_not_promise_an_unverified_24_hour_deadline(self):
+        note = bounty_ops._bid_note({
+            "title": "Build a public business list",
+            "delivery_window_ms": 6 * 60 * 60 * 1000,
+        })
+        self.assertIn("public, source-linked evidence", note)
+        self.assertIn("posted deadline", note)
+        self.assertNotIn("within 24 hours", note)
+
+    def test_bid_copy_handles_missing_title_without_inventing_scope(self):
+        note = bounty_ops._bid_note({})
+        self.assertIn("the requested task", note)
+        self.assertIn("posted verification criteria", note)
+
+
+    def test_small_business_list_with_qualifier_is_recognized(self):
+        task = {
+            "title": "Find 20 Riverside Small Businesses for AI Audits",
+            "description": "Find 20 small businesses and provide each name and public website or contact route.",
+            "verification": "Submit 20 distinct small businesses with a name and public website.",
+            "delivery_window_ms": 3 * 60 * 60 * 1000,
+        }
+        minutes, reason = bounty_ops._quick_task_estimate(task)
+        self.assertEqual(minutes, 40, reason)
+        self.assertTrue(bounty_ops._deadline_buffer_ok(task, minutes))
+
+    def test_deadline_must_allow_two_times_estimated_work(self):
+        self.assertFalse(bounty_ops._deadline_buffer_ok(
+            {"delivery_window_ms": 60 * 60 * 1000}, 40
+        ))
+        self.assertTrue(bounty_ops._deadline_buffer_ok({}, 40))
 
 
 class SupervisorSchemaTests(unittest.TestCase):
