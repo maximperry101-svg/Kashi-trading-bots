@@ -70,15 +70,21 @@ async def fetch_markets():
    if not cursor: break
    params["cursor"]=cursor
  return list(collected.values())
-async def analyst(role,mission,market):
- if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"OPENAI_API_KEY missing","analysis_ok":False}
+async def analyst_team(market):
+ # One API request returns four role-isolated assessments. This reduces request
+ # pressure; the perspectives are separated by prompt, but are not four isolated model calls.
+ if not client: return {}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
- prompt=f"""You are {role}. {mission}
-You are an independent trader with a separate $100 simulated account. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
-Market data: {json.dumps(payload,default=str)}"""
- schema={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
+ roles="\\n".join([f"{role}: {mission}" for role,mission in TEAM.items()])
+ assessment={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
+ schema={"type":"object","additionalProperties":False,"properties":{role:assessment for role in TEAM},"required":list(TEAM.keys())}
+ prompt=f"""Assess this one prediction-market contract from FOUR SEPARATE ROLE PERSPECTIVES.
+Each role must reason independently and must not refer to or harmonize with the other roles. Return one assessment under each exact role key. These are separate virtual $100 accounts. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
+ROLE INSTRUCTIONS:
+{roles}
+MARKET DATA: {json.dumps(payload,default=str)}"""
  try:
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=1200,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"trader_assessment","strict":True,"schema":schema}})
+  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=2400,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"four_trader_assessments","strict":True,"schema":schema}})
   usage=getattr(resp,"usage",None)
   if usage:
    input_tokens=int(getattr(usage,"input_tokens",0) or 0); output_tokens=int(getattr(usage,"output_tokens",0) or 0)
@@ -86,14 +92,17 @@ Market data: {json.dumps(payload,default=str)}"""
    c=db(); c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,input_tokens,output_tokens,estimated_cost)); c.commit(); c.close()
   raw=(resp.output_text or "").strip()
   if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
-  obj=json.loads(raw)
-  p=num(obj.get("probability_yes"),-1); conf=num(obj.get("confidence"),-1)
-  if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence range")
-  rec=str(obj.get("recommendation","PASS")).upper()
-  if rec not in ("YES","NO","PASS"): rec="PASS"
-  return {"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(obj.get("reason",""))[:500],"missing_evidence":obj.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
+  obj=json.loads(raw); results={}
+  for role in TEAM:
+   item=obj[role]; p=num(item.get("probability_yes"),-1); conf=num(item.get("confidence"),-1)
+   if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence for "+role)
+   rec=str(item.get("recommendation","PASS")).upper()
+   if rec not in ("YES","NO","PASS"): rec="PASS"
+   results[role]={"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(item.get("reason",""))[:500],"missing_evidence":item.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
+  return results
  except Exception as e:
-  return {"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Analyst error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False}
+  log("system","team_analysis_failed",{"error":str(e)[:500]})
+  return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in TEAM}
 async def settle_open_trades(markets):
  by_ticker={m.get("ticker"):m for m in markets}
  c=db(); rows=c.execute("SELECT * FROM paper_trades WHERE status='open'").fetchall()
@@ -153,6 +162,14 @@ async def run_cycle():
      if close_dt<=current_time: continue
     except (TypeError,ValueError):
      continue
+   # Restrict this trial to contracts settling within 45 days; very long-dated
+   # markets are poor short-horizon paper-trading candidates.
+   if not close_text: continue
+   try:
+    days_to_close=(close_dt-current_time).total_seconds()/86400
+    if days_to_close>45: continue
+   except Exception:
+    continue
    filter_counts["not_expired"]+=1
    # Multivariate combo markets often have no independent executable quote.
    if m.get("mve_collection_ticker"): continue
@@ -173,16 +190,17 @@ async def run_cycle():
     try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
     except (TypeError,ValueError): pass
   log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
-  # Limit LLM spend while scanning; prioritize markets with the most recent volume.
-  candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),reverse=True)[:MAX_MARKETS_PER_CYCLE]
+  # Prioritize liquid, near-term contracts. Long-dated markets are excluded above.
+  candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
   for idx,m in enumerate(candidates):
-   running["current_task"]=f"Analyzing {idx+1}/{len(candidates)}: {m.get('ticker')}"
+   running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
+   spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
+   if current_spend>=4.50:
+    running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
+   batch_results=await analyst_team(m)
    for role,mission in TEAM.items():
-    spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
-    if current_spend>=4.50:
-     running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
-    result=await analyst(role,mission,m)
+    result=batch_results.get(role,{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Missing role assessment","analysis_ok":False})
     log(role,"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[]),"analysis_ok":result.get("analysis_ok",False),"response_id":result.get("response_id")})
     if not result.get("analysis_ok"): continue
     yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
