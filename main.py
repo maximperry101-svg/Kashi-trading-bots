@@ -6,6 +6,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
+from task_ops import router as task_ops_router, task_worker as task_ops_worker
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
@@ -326,11 +327,14 @@ async def worker():
 @asynccontextmanager
 async def lifespan(app):
  task=asyncio.create_task(worker())
+ task_ops_task=asyncio.create_task(task_ops_worker())
  yield
- task.cancel()
- try: await task
- except asyncio.CancelledError: pass
-app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab",lifespan=lifespan)
+ task.cancel(); task_ops_task.cancel()
+ for background_task in (task, task_ops_task):
+  try: await background_task
+  except asyncio.CancelledError: pass
+app=FastAPI(title="AI Task Operations and Paper Trading Lab",lifespan=lifespan)
+app.include_router(task_ops_router)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
@@ -366,7 +370,9 @@ body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;backgr
 .card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 </style></head><body>
-<h1>Four-Trader Paper Competition</h1>
+<h1>AI Operations Dashboard</h1>
+<p><a href="/tasks" style="color:#80b7ff;font-weight:700">Open AI Task Operations → Live paid-task opportunities</a></p>
+<h2>Legacy paper-trading experiment</h2>
 <p>Four virtual $100 accounts. Paper trading only. No real orders are submitted.</p>
 <h2>System status</h2><pre id="stats" class="card">Loading...</pre>
 <h2>Research Director</h2><pre id="director" class="card">Daily review pending.</pre>
