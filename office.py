@@ -3,7 +3,8 @@ import time
 import json
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from control_plane import get_agent_settings, require_owner
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
@@ -29,9 +30,12 @@ class AgentChatRequest(BaseModel):
     history: list[dict] = Field(default_factory=list)
 
 @router.post("/api/office/chat")
-async def office_agent_chat(payload: AgentChatRequest):
+async def office_agent_chat(payload: AgentChatRequest, request: Request):
+    require_owner(request)
     if payload.agent_id not in AGENT_GUIDANCE:
         raise HTTPException(status_code=404, detail="Unknown agent.")
+    if not get_agent_settings(payload.agent_id).get("chat_enabled"):
+        raise HTTPException(status_code=403, detail="Chat is disabled for this agent in owner controls.")
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="AI chat is unavailable because the OpenAI API key is not configured.")
@@ -165,7 +169,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .chat{margin-top:12px;border-top:1px solid #34466c;padding-top:12px}.chatlog{min-height:80px;max-height:220px;overflow:auto;background:#0b1226;border-radius:9px;padding:10px;margin:9px 0}
 .bubble{padding:8px 10px;border-radius:9px;margin:6px 0;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.bubble.user{background:#24345b;margin-left:auto}.bubble.agent{background:#292044;border:1px solid #59406f}
 .chatrow{display:flex;gap:8px}.chatrow input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:9px;padding:12px}
-.disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}
+.disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}\n.owner-login{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.owner-login input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:8px;padding:10px}.control-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin-top:10px}.control-agent{background:#0b1226;border:1px solid #34466c;border-radius:9px;padding:10px}.control-agent strong{display:block;margin-bottom:6px;color:#f4d9ff}.control-switch{display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:12px;border-bottom:1px solid #263451}.control-switch input{accent-color:#ff4fc8;width:18px;height:18px}.control-note{font-size:11px;color:var(--gold);margin-top:8px}
 @media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.owner-grid{grid-template-columns:1fr}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:160px 15px 24px;gap:14px}.office{min-height:750px}.lower{grid-template-columns:1fr}.sun{width:140px;height:140px}}
 @media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
@@ -192,6 +196,10 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 <div class="owner-card"><h3>Paper trading</h3><div id="paperstats" class="muted">Loading…</div></div>
 </div>
 <div class="muted" style="font-size:12px;margin-top:10px">Payouts count only confirmed successful transfers. Bids and hires are pipeline activity, not revenue. Paper-trading balances are simulated. API spend is the app's recorded estimate, not a complete Railway bill.</div>
+<div class="owner-card" style="margin-top:12px"><h3>Owner controls · permission manager</h3>
+<div class="muted" style="font-size:12px">Sign in to change real worker switches. Changes are saved on the server and checked by worker loops. External spending, customer contact, live trading, assignment submission, and fund movement remain blocked.</div>
+<div id="ownerLogin"><form class="owner-login" id="ownerLoginForm"><input id="ownerPassword" type="password" maxlength="256" placeholder="Owner control password" autocomplete="current-password" required><button type="submit" id="ownerLoginButton">Unlock controls</button></form><div id="ownerAuthStatus" class="control-note">Owner authentication is required to change permissions or use agent chat.</div></div>
+<div id="ownerControls" hidden></div><div class="control-note">Morgan is designated as coordinator, but agent-to-agent task dispatch is not implemented yet. Do not treat that responsibility as active until the dispatch engine is built and tested.</div></div>
 </section>
 <section class="office" aria-label="Animated AI office">
 <div class="sun"></div><div class="skyline"></div><div class="palms"><div class="palm left"></div><div class="palm right"></div></div>
@@ -213,7 +221,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 <form class="chatrow" id="chatform"><input id="chatinput" maxlength="1200" placeholder="Ask this agent a question…" autocomplete="off" required><button id="send" type="submit">Send question</button></form><div class="busymsg" id="chatstatus"></div></div>
 </div></div>
 <script>
-const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={};
+const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={},ownerSettings={};let ownerToken=localStorage.getItem('ai_hq_owner_token')||'';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+Number(n||0).toFixed(2);
 function person(a){return '<div class="avatar '+(a.active?'busy':'idle')+'" style="--shirt:'+a.shirt+'"><i class="hair"></i><i class="head"></i><i class="body"></i><i class="legs"></i></div>'}
@@ -276,9 +284,34 @@ $('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event">
 render();
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
 }catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+function ownerHeaders(){return ownerToken?{'Authorization':'Bearer '+ownerToken}:{}}
+function renderOwnerControls(data){
+ ownerSettings=data.agents||{};$('ownerLogin').hidden=true;$('ownerControls').hidden=false;
+ const names={'market-scout':'Morgan · Opportunity Scout','bounty-bidder':'Jordan · Bounty Bidder','supervisor':'Taylor · Operations Supervisor','trader_fundamentals':'Avery · Fundamentals','trader_rules':'Blake · Contract Rules','trader_quant':'Cameron · Quantitative','trader_contrarian':'Devon · Contrarian'};
+ const labels=[['enabled','Worker enabled'],['research','Research / scanning'],['analysis','AI analysis'],['chat_enabled','Private agent chat']];
+ $('ownerControls').innerHTML='<div class="control-grid">'+Object.entries(ownerSettings).map(([id,cfg])=>'<div class="control-agent"><strong>'+esc(names[id]||id)+'</strong>'+labels.concat(id==='bounty-bidder'?[['auto_bid','Automatic bids (existing $25 cap)']]:[]).map(([key,label])=>'<label class="control-switch"><span>'+label+'</span><input type="checkbox" data-agent="'+esc(id)+'" data-setting="'+key+'" '+(cfg[key]?'checked':'')+'></label>').join('')+'</div>').join('')+'</div><div class="control-note">Changes are saved to the server and checked by worker loops. In-progress network requests may finish. Paper trading remains simulated only.</div>';
+ document.querySelectorAll('#ownerControls input[data-agent]').forEach(el=>el.addEventListener('change',saveOwnerSetting));
+}
+async function loadOwnerSettings(){
+ if(!ownerToken){$('ownerLogin').hidden=false;$('ownerControls').hidden=true;return;}
+ try{const r=await fetch('/api/owner/settings',{headers:ownerHeaders(),cache:'no-store'});if(!r.ok)throw new Error((await r.json()).detail||'Owner session expired');renderOwnerControls(await r.json());$('ownerAuthStatus').textContent='Owner controls unlocked. Session expires after 12 hours.';}
+ catch(e){ownerToken='';localStorage.removeItem('ai_hq_owner_token');$('ownerLogin').hidden=false;$('ownerControls').hidden=true;$('ownerAuthStatus').textContent=e.message;}
+}
+async function saveOwnerSetting(e){
+ const el=e.currentTarget,id=el.dataset.agent,key=el.dataset.setting,value=el.checked;el.disabled=true;
+ try{const r=await fetch('/api/owner/agents/'+encodeURIComponent(id),{method:'PUT',headers:{...ownerHeaders(),'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Could not save');ownerSettings[id]=d.settings;$('ownerAuthStatus').textContent='Saved '+id+' · '+key+'.';}
+ catch(err){el.checked=!value;$('ownerAuthStatus').textContent='Save failed: '+err.message;}
+ finally{el.disabled=false;}
+}
+$('ownerLoginForm').addEventListener('submit',async e=>{
+ e.preventDefault();const button=$('ownerLoginButton');button.disabled=true;$('ownerAuthStatus').textContent='Verifying…';
+ try{const r=await fetch('/api/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('ownerPassword').value})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Login failed');ownerToken=d.token;localStorage.setItem('ai_hq_owner_token',ownerToken);$('ownerPassword').value='';await loadOwnerSettings();}
+ catch(err){$('ownerAuthStatus').textContent=err.message;}
+ finally{button.disabled=false;}
+});
 async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
 const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json',...ownerHeaders()},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
 catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
 finally{$('send').disabled=false;input.focus()}}
 $('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
@@ -286,7 +319,7 @@ $('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove
 $('capBtn').onclick=()=>{if(!selected)return;const p=$('capabilities');p.hidden=!p.hidden;if(!p.hidden){renderCapabilities(selected);$('chat').hidden=true;$('ddata').hidden=true}};
 $('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
 $('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
-$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
+$('chatform').addEventListener('submit',sendMessage);refresh();loadOwnerSettings();setInterval(refresh,10000);
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{}));}
 let installPrompt=null;const installButton=document.getElementById('installApp');
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;installButton.hidden=false;});
