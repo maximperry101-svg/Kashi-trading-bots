@@ -719,7 +719,7 @@ def _build_work_packet(bounty: dict) -> dict | None:
     description = str(bounty.get("description") or "")[:10000]
     verification = bounty.get("verification") or ""
     if isinstance(verification, (list, tuple)):
-        verification_text = "\\n".join(str(x) for x in verification)
+        verification_text = "\n".join(str(x) for x in verification)
     else:
         verification_text = str(verification)
     estimated_minutes, estimate_reason = _quick_task_estimate({
@@ -738,7 +738,7 @@ def _build_work_packet(bounty: dict) -> dict | None:
     import re
     checklist = []
     for line in verification_text.splitlines():
-        item = re.sub(r"^\\s*(?:[-*•]+|\\d+[.)])\\s*", "", line).strip()
+        item = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line).strip()
         if item:
             checklist.append(item[:500])
     if not checklist and verification_text.strip():
@@ -814,6 +814,8 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
     _ensure_work_queue_schema(conn)
     seen = utcnow()
     for bounty in collected.values():
+        packet = _build_work_packet(bounty)
+        packet_json = json.dumps(packet, default=str) if packet else None
         conn.execute(
             """INSERT INTO bounty_work_queue
             (bounty_id,title,status,payout_cents,currency,verification,description,
@@ -831,7 +833,7 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
              str(bounty.get("currency") or "usd"), str(bounty.get("verification") or "")[:5000],
              str(bounty.get("description") or "")[:10000], bounty.get("delivery_window_ms"),
              _epoch_iso(bounty.get("updated_at")), json.dumps(bounty, default=str), seen,
-             json.dumps(_build_work_packet(bounty), default=str) if _build_work_packet(bounty) else None),
+             packet_json),
         )
     conn.commit()
     active = conn.execute(
