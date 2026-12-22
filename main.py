@@ -11,6 +11,7 @@ from bounty_ops import router as bounty_ops_router, bounty_worker as bounty_ops_
 from ops_supervisor import router as ops_supervisor_router, supervisor_worker as ops_supervisor_worker
 from office import router as office_router
 from control_plane import router as control_router, get_agent_settings, all_agent_settings
+from watchdog import router as watchdog_router, worker_supervisor, watchdog_snapshot
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
@@ -431,23 +432,24 @@ async def worker():
   await asyncio.sleep(sleep_for)
 @asynccontextmanager
 async def lifespan(app):
- # Paper-trading worker records simulated positions locally only; it never submits live orders.
- paper_task=asyncio.create_task(worker())
- task_ops_task=asyncio.create_task(task_ops_worker())
- bounty_task=asyncio.create_task(bounty_ops_worker())
- supervisor_task=asyncio.create_task(ops_supervisor_worker())
+ # Supervise all worker coroutines; restart a worker if its task exits unexpectedly.
+ watchdog_task=asyncio.create_task(worker_supervisor({
+  "market_scanner":worker,
+  "task_scout":task_ops_worker,
+  "bounty_worker":bounty_ops_worker,
+  "ops_supervisor":ops_supervisor_worker,
+ }))
  yield
- for background_task in (paper_task,task_ops_task,bounty_task,supervisor_task):
-  background_task.cancel()
- for background_task in (paper_task,task_ops_task,bounty_task,supervisor_task):
-  try: await background_task
-  except asyncio.CancelledError: pass
+ watchdog_task.cancel()
+ try: await watchdog_task
+ except asyncio.CancelledError: pass
 app=FastAPI(title="AI Task Operations and Paper Trading Lab",lifespan=lifespan)
 app.include_router(task_ops_router)
 app.include_router(bounty_ops_router)
 app.include_router(ops_supervisor_router)
 app.include_router(office_router)
 app.include_router(control_router)
+app.include_router(watchdog_router)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
@@ -478,7 +480,7 @@ def status():
    if cooldown_dt>datetime.now(timezone.utc): next_cycle_due=(cooldown_dt+timedelta(seconds=5)).isoformat()
   except Exception: pass
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
