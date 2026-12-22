@@ -218,6 +218,43 @@ class BountyWorkPacketTests(unittest.TestCase):
         self.assertEqual(first["deliverables"][0]["type"], "text")
         self.assertIn("Subject:", first["deliverables"][0]["data"]["text"])
 
+
+    def test_premium_pen_submission_builds_pdf_attachment(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "pen-pdf", "status": "claimed",
+            "title": "Create A Premium Pen Sales Package",
+            "description": (
+                "Deliver in one clean document: a 30–45-second pitch, a 2–3-minute sales "
+                "conversation script, three distinct one-line value propositions, a suggested "
+                "pricing strategy and a closing line. The script includes at least three objections."
+            ),
+            "verification": (
+                "Submit one clean Google Doc or PDF. The pitch is written for a 30–45-second read, "
+                "the script for a 2–3-minute conversation, and it addresses three objections. "
+                "Include three distinct value propositions, pricing strategy and closing line."
+            ),
+        })
+        payload = bounty_ops._build_approved_submission_payload("pen-pdf", packet)
+        self.assertEqual(payload["deliverables"][0]["type"], "file")
+        self.assertEqual(payload["deliverables"][0]["mime_type"], "application/pdf")
+        self.assertEqual(payload["file_upload"]["filename"], "premium-pen-sales-package.pdf")
+        self.assertTrue(payload["file_upload"]["content"].startswith(b"%PDF"))
+        self.assertEqual(payload["idempotency_key"], "taskops-owner-submit:pen-pdf:v1")
+
+    def test_submission_response_parser_reads_documented_fields(self):
+        self.assertEqual(
+            bounty_ops._submission_response_fields({
+                "submission_id": "sub-123", "verification_status": "pending",
+            }),
+            ("sub-123", "pending"),
+        )
+        self.assertEqual(
+            bounty_ops._submission_response_fields({
+                "submission": {"id": "sub-456", "status": "accepted"},
+            }),
+            ("sub-456", "accepted"),
+        )
+
     def test_approved_submission_blocks_pdf_required_and_unsupported_tasks(self):
         pen = bounty_ops._build_work_packet({
             "_id": "pen-submit", "status": "claimed",
