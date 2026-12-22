@@ -1,4 +1,4 @@
-import os, json, asyncio, sqlite3, time, statistics
+import os, json, asyncio, sqlite3, time, statistics, re
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Any
@@ -56,12 +56,40 @@ def set_api_cooldown(minutes=40, reason="rate_limit"):
  until=(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()
  c=db(); c.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('api_rate_limit_until',?)",(until,)); c.commit(); c.close()
  log("system","api_cooldown_set",{"until":until,"reason":reason})
-def api_cooldown_active():
- c=db(); row=c.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); c.close()
- if not row: return False
- try: return datetime.fromisoformat(row["value"])>datetime.now(timezone.utc)
- except Exception: return False
+def retry_cooldown_minutes(error_text: str) -> int | None:
+    """Honor an explicit provider retry window; return None when none is supplied."""
+    match = re.search(r"(?:try again|retry) in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?", str(error_text), re.IGNORECASE)
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds = match.groups()
+    total_seconds = int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)
+    return max(1, min(1440, int((total_seconds + 59) // 60)))
 
+def api_cooldown_active():
+ c=db()
+ row=c.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone()
+ if not row:
+  c.close(); return False
+ try:
+  until=datetime.fromisoformat(row["value"])
+  cooldown_event=c.execute("SELECT id FROM events WHERE role='system' AND event='api_cooldown_set' ORDER BY id DESC LIMIT 1").fetchone()
+  error_event=c.execute("SELECT id,ts,detail FROM events WHERE (role='research_director' AND event='daily_review_failed') OR (role='system' AND event='team_analysis_failed') ORDER BY id DESC LIMIT 1").fetchone()
+  if cooldown_event and error_event and error_event["id"]>cooldown_event["id"]:
+   detail=json.loads(error_event["detail"])
+   retry_minutes=retry_cooldown_minutes(str(detail.get("error","")))
+   if retry_minutes is not None:
+    provider_until=datetime.fromisoformat(error_event["ts"])+timedelta(minutes=retry_minutes)
+    if provider_until < until:
+     until=provider_until
+     c.execute("UPDATE app_state SET value=? WHERE key='api_rate_limit_until'",(until.isoformat(),))
+     c.commit()
+     log_detail={"until":until.isoformat(),"retry_minutes":retry_minutes,"source_event_id":error_event["id"]}
+     c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),"system","api_cooldown_adjusted_to_provider_retry",json.dumps(log_detail)))
+     c.commit()
+  c.close()
+  return until>datetime.now(timezone.utc)
+ except Exception:
+  c.close(); return False
 def num(x,default=0.0):
  try: return float(x)
  except (TypeError,ValueError): return default
@@ -158,7 +186,10 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
    # Daily request quotas do not recover after a short retry. Open a 24-hour
    # circuit breaker when the provider explicitly reports a daily limit.
    daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
-   set_api_cooldown(1440 if daily_limit else 40,"analyst_daily_limit" if daily_limit else "analyst_rate_limit")
+   provider_retry=retry_cooldown_minutes(err_text)
+   cooldown_minutes=provider_retry if provider_retry is not None else (1440 if daily_limit else 40)
+   reason="provider_retry_window" if provider_retry is not None else ("analyst_daily_limit" if daily_limit else "analyst_rate_limit")
+   set_api_cooldown(cooldown_minutes,reason)
   running["last_error"]=str(e)[:1000]
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in active_roles}
@@ -213,7 +244,13 @@ async def run_research_director():
   log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost})
   return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost}
  except Exception as e:
-  if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"research_director_rate_limit")
+  if "429" in str(e) or "rate_limit_exceeded" in str(e):
+   err_text=str(e).lower()
+   daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
+   provider_retry=retry_cooldown_minutes(err_text)
+   cooldown_minutes=provider_retry if provider_retry is not None else (1440 if daily_limit else 40)
+   reason="provider_retry_window" if provider_retry is not None else ("research_director_daily_limit" if daily_limit else "research_director_rate_limit")
+   set_api_cooldown(cooldown_minutes,reason)
   log("research_director","daily_review_failed",{"error":str(e)[:500]})
   return {"ran":False,"reason":str(e)[:300]}
 
