@@ -14,16 +14,23 @@ import watchdog
 class WatchdogTests(unittest.TestCase):
     def test_supervisor_restarts_a_worker_that_exits(self):
         calls = {"count": 0}
+        restarted = asyncio.Event()
+
         async def exits():
             calls["count"] += 1
+            if calls["count"] >= 2:
+                restarted.set()
+
         async def run():
-            task = asyncio.create_task(watchdog.worker_supervisor({"test_worker": exits}, poll_seconds=0.02, backoff_base_seconds=0.01))
-            await asyncio.sleep(0.12)
-            task.cancel()
+            task = asyncio.create_task(watchdog.worker_supervisor(
+                {"test_worker": exits}, poll_seconds=0.01, backoff_base_seconds=0.01
+            ))
             try:
-                await task
-            except asyncio.CancelledError:
-                pass
+                await asyncio.wait_for(restarted.wait(), timeout=2.0)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
         asyncio.run(run())
         self.assertGreaterEqual(calls["count"], 2)
 
