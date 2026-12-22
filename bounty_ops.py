@@ -332,8 +332,9 @@ async def _save_card(client: httpx.AsyncClient, key: str) -> None:
 # a hire: the buyer must accept and fund it before the agent is assigned.
 AUTO_BID_ENABLED = os.getenv("BOUNTY_AUTO_BID_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 MAX_AUTO_BID_CENTS = 10000
-MAX_AUTO_BIDS_PER_SCAN = 3
-MAX_AUTO_BIDS_PER_HOUR = 8
+MAX_AUTO_BIDS_PER_SCAN = 10
+MAX_AUTO_BIDS_PER_HOUR = 20
+MAX_PENDING_AUTO_BIDS = 25
 MIN_TARGET_HOURLY_CENTS = 1500
 
 
@@ -504,7 +505,13 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
     hourly_count = conn.execute(
         "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?", (cutoff_hour,)
     ).fetchone()[0]
+    pending_count = conn.execute(
+        "SELECT COUNT(*) FROM bounty_bid_attempts WHERE status='active'"
+    ).fetchone()[0]
     conn.close()
+    if pending_count >= MAX_PENDING_AUTO_BIDS:
+        scan["halt_reason"] = f"Pending-bid safety cap reached ({pending_count}/{MAX_PENDING_AUTO_BIDS}); wait for buyer decisions."
+        return
     if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
         scan["halt_reason"] = "Hourly bid safety limit reached."
         return
@@ -515,7 +522,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
 
     for candidate in bounties:
         title = str(candidate.get("title") or "Untitled")
-        if placed_this_scan >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed_this_scan >= MAX_AUTO_BIDS_PER_HOUR:
+        if (placed_this_scan >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed_this_scan >= MAX_AUTO_BIDS_PER_HOUR or pending_count + placed_this_scan >= MAX_PENDING_AUTO_BIDS):
             scan["halt_reason"] = "Per-scan or hourly bid safety limit reached."
             break
 
@@ -1280,7 +1287,7 @@ def bounty_status(limit: int = 50) -> dict:
         "open_bounties_saved": total,
         "bounties": items,
         "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $100; no claims, messages, submissions, or payments.",
-        "bid_limits": {"max_bid_usd": 100, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
+        "bid_limits": {"max_bid_usd": 100, "max_bids_per_scan": MAX_AUTO_BIDS_PER_SCAN, "max_bids_per_hour": MAX_AUTO_BIDS_PER_HOUR, "max_pending_bids": MAX_PENDING_AUTO_BIDS, "minimum_estimated_hourly_usd": MIN_TARGET_HOURLY_CENTS / 100},
         "work_queue": bounty_work_queue(),
     }
 
