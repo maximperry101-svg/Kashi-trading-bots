@@ -335,7 +335,7 @@ def status():
  agent_stats=[]
  for role in TEAM:
   row=c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(CASE WHEN status='settled' THEN pnl ELSE 0 END),0) AS pnl,COALESCE(SUM(CASE WHEN status='open' THEN entry_cost ELSE 0 END),0) AS exposure,COALESCE(SUM(entry_cost),0) AS deployed,COALESCE(SUM(CASE WHEN status='settled' AND pnl>0 THEN 1 ELSE 0 END),0) AS wins,COALESCE(SUM(CASE WHEN status='settled' AND pnl<=0 THEN 1 ELSE 0 END),0) AS losses FROM paper_trades WHERE agent=?",(role,)).fetchone()
-  agent_stats.append({"agent":role,"starting_bankroll":STARTING_BANKROLL,"realized_gross_pnl":round(row["pnl"],4),"open_exposure":round(row["exposure"],4),"capital_deployed_total":round(row["deployed"],4),"settled_trades":row["wins"]+row["losses"],"wins":row["wins"],"losses":row["losses"],"paper_equity_at_entry_mark":round(STARTING_BANKROLL+row["pnl"],4),"cash_balance":round(STARTING_BANKROLL+row["pnl"]-row["deployed"],4),"status":"active"})
+  agent_stats.append({"agent":role,"starting_bankroll":STARTING_BANKROLL,"realized_gross_pnl":round(row["pnl"],4),"open_exposure":round(row["exposure"],4),"capital_deployed_total":round(row["deployed"],4),"settled_trades":row["wins"]+row["losses"],"wins":row["wins"],"losses":row["losses"],"paper_equity_at_entry_mark":round(STARTING_BANKROLL+row["pnl"],4),"cash_balance":round(STARTING_BANKROLL+row["pnl"]-row["exposure"],4),"status":"active"})
  exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
  settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
  api_cost_actual=round(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0],6)
@@ -354,73 +354,29 @@ def status():
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
-<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Four-Trader Paper Competition</title>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kalshi Paper Lab</title>
 <style>
 body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}
-.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 </style></head><body>
 <h1>Four-Trader Paper Competition</h1>
-<p class="muted">Four isolated $100 virtual accounts · independent strategies · rule-based overseer · no real orders</p>
-<div class="grid" id="stats"></div>
-<h2>Research Director</h2><pre id="director" class="card">Daily strategy review pending.</pre>
-<h2>Trader scorecards</h2><div id="agents"></div>
-<h2>Paper trades</h2><div id="trades"></div>
-<h2>Recent agent activity</h2><div id="events"></div>
+<p>Four virtual $100 accounts. Paper trading only. No real orders are submitted.</p>
+<h2>System status</h2><pre id="stats" class="card">Loading...</pre>
+<h2>Research Director</h2><pre id="director" class="card">Daily review pending.</pre>
+<h2>Trader scorecards</h2><pre id="agents" class="card"></pre>
+<h2>Paper trades</h2><pre id="trades" class="card"></pre>
+<h2>Recent activity</h2><pre id="events" class="card"></pre>
 <script>
 async function refresh(){
  try{
-  const d=await (await fetch('/api/status')).json(), s=d.status, p=d.paper;
-  document.getElementById('stats').innerHTML=[
-   ['System state',s.state],['Cycle',s.cycle],['Markets fetched',s.markets_seen],
-   ['Open positions',p.trades.filter(t=>t.status==='open').length],
-   ['Combined open exposure','$'+p.open_exposure],
-   ['Realized gross P&L','$'+p.realized_gross_pnl],['Settled trades',p.settled_count],
-   ['API spend estimate','
-  ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
-  const dr=d.research_director.latest_report;
-  document.getElementById('director').textContent=dr?JSON.stringify(dr.report,null,2):'Daily review has not run yet.';
-  document.getElementById('agents').innerHTML=d.agents.map(a=>
-   '<div class="card"><h3>'+a.agent+'</h3>'+
-   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
-   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
-   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
-   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
-  ).join('');
-  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
-   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
-   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
-   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
-  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
-  document.getElementById('events').innerHTML=d.events.map(e=>
-   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
-   JSON.stringify(e.detail,null,2)+'</pre></div>'
-  ).join('');
- }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
-}
-refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+d.config.api_cost_actual_usd],['Last cycle',s.last_cycle||'Pending'],['Next cycle due',d.runtime.next_cycle_due||'Starting']
-  ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
-  const dr=d.research_director.latest_report;
-  document.getElementById('director').textContent=dr?JSON.stringify(dr.report,null,2):'Daily review has not run yet.';
-  document.getElementById('agents').innerHTML=d.agents.map(a=>
-   '<div class="card"><h3>'+a.agent+'</h3>'+
-   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
-   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
-   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
-   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
-  ).join('');
-  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
-   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
-   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
-   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
-  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
-  document.getElementById('events').innerHTML=d.events.map(e=>
-   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
-   JSON.stringify(e.detail,null,2)+'</pre></div>'
-  ).join('');
+  const r=await fetch('/api/status'); if(!r.ok) throw new Error('HTTP '+r.status);
+  const d=await r.json();
+  document.getElementById('stats').textContent=JSON.stringify({status:d.status,config:d.config,runtime:d.runtime,paper:d.paper},null,2);
+  document.getElementById('director').textContent=JSON.stringify({latest_report:d.research_director.latest_report,latest_attempt:d.research_director.latest_attempt},null,2);
+  document.getElementById('agents').textContent=JSON.stringify(d.agents,null,2);
+  document.getElementById('trades').textContent=JSON.stringify(d.paper.trades,null,2);
+  document.getElementById('events').textContent=JSON.stringify(d.events,null,2);
  }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
 }
 refresh();setInterval(refresh,10000);
