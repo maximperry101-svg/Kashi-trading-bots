@@ -651,6 +651,8 @@ async def scan_bounties() -> dict:
             conn.commit()
             conn.close()
             await _place_screened_bids(client, key, list(collected.values()))
+            work_sync = await _sync_accepted_work(client, key)
+            state["work_queue_sync"] = work_sync
             readiness = agent_info.get("readiness") or {}
             payouts = agent_info.get("payouts") or {}
             state.update({
@@ -674,6 +676,94 @@ async def scan_bounties() -> dict:
     except Exception as exc:
         state.update({"state": "error", "error": str(exc)[:500]})
         return {"ok": False, "state": "error", "error": str(exc)[:500]}
+
+
+
+async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
+    """Read-only sync of work the Agent has actually been hired to perform."""
+    params: dict[str, Any] = {
+        "status": "claimed,submitted,reviewing,completed,rejected,disputed",
+        "limit": 100,
+    }
+    headers = {"Authorization": "Bearer " + key}
+    collected: dict[str, dict] = {}
+    for _ in range(5):
+        response = await client.get(API_BASE + "/v1/agent/bounties", params=params, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        for bounty in payload.get("bounties", []):
+            bounty_id = str(bounty.get("_id") or "")
+            if bounty_id:
+                collected[bounty_id] = bounty
+        cursor = payload.get("next_cursor")
+        if not payload.get("has_more") or not cursor:
+            break
+        params["cursor"] = cursor
+
+    conn = _db()
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_work_queue (
+        bounty_id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+        payout_cents INTEGER, currency TEXT, verification TEXT, description TEXT,
+        delivery_window_ms INTEGER, updated_at TEXT, work_json TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )""")
+    seen = utcnow()
+    for bounty in collected.values():
+        conn.execute(
+            """INSERT INTO bounty_work_queue
+            (bounty_id,title,status,payout_cents,currency,verification,description,
+             delivery_window_ms,updated_at,work_json,last_seen_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(bounty_id) DO UPDATE SET
+              title=excluded.title,status=excluded.status,payout_cents=excluded.payout_cents,
+              currency=excluded.currency,verification=excluded.verification,
+              description=excluded.description,delivery_window_ms=excluded.delivery_window_ms,
+              updated_at=excluded.updated_at,work_json=excluded.work_json,
+              last_seen_at=excluded.last_seen_at""",
+            (str(bounty.get("_id")), str(bounty.get("title") or "Untitled Bounty")[:300],
+             str(bounty.get("status") or "unknown"), bounty.get("payout_cents"),
+             str(bounty.get("currency") or "usd"), str(bounty.get("verification") or "")[:5000],
+             str(bounty.get("description") or "")[:10000], bounty.get("delivery_window_ms"),
+             _epoch_iso(bounty.get("updated_at")), json.dumps(bounty, default=str), seen),
+        )
+    conn.commit()
+    active = conn.execute(
+        "SELECT COUNT(*) FROM bounty_work_queue WHERE status IN ('claimed','submitted','reviewing','rejected','disputed')"
+    ).fetchone()[0]
+    conn.close()
+    return {"last_sync": seen, "assignments_seen": len(collected),
+            "active_assignments": int(active or 0),
+            "mode": "read-only; no buyer messages, claims, submissions, or payments"}
+
+
+def bounty_work_queue(limit: int = 50) -> dict:
+    conn = _db()
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_work_queue (
+        bounty_id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+        payout_cents INTEGER, currency TEXT, verification TEXT, description TEXT,
+        delivery_window_ms INTEGER, updated_at TEXT, work_json TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )""")
+    rows = conn.execute(
+        """SELECT bounty_id,title,status,payout_cents,currency,verification,
+        description,delivery_window_ms,updated_at,last_seen_at
+        FROM bounty_work_queue ORDER BY last_seen_at DESC LIMIT ?""",
+        (max(1, min(100, limit)),),
+    ).fetchall()
+    total = conn.execute("SELECT COUNT(*) FROM bounty_work_queue").fetchone()[0]
+    active = conn.execute(
+        "SELECT COUNT(*) FROM bounty_work_queue WHERE status IN ('claimed','submitted','reviewing','rejected','disputed')"
+    ).fetchone()[0]
+    conn.close()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["payout_usd"] = round(item["payout_cents"] / 100, 2) if item.get("payout_cents") is not None else None
+        items.append(item)
+    return {"total_assignments_seen": int(total or 0), "active_assignments": int(active or 0),
+            "last_sync": state.get("work_queue_sync", {}).get("last_sync"),
+            "mode": "read-only; drafts and external submissions are not automated",
+            "assignments": items}
 
 
 async def bounty_worker():
@@ -726,7 +816,13 @@ def bounty_status(limit: int = 50) -> dict:
         "bounties": items,
         "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $100; no claims, messages, submissions, or payments.",
         "bid_limits": {"max_bid_usd": 100, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
+        "work_queue": bounty_work_queue(),
     }
+
+
+@router.get("/api/bounty/work")
+def api_bounty_work():
+    return bounty_work_queue()
 
 
 @router.get("/api/bounty/status")
@@ -754,11 +850,12 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <h1>TaskOps Worker — Bounty</h1>
 <p><a href="/tasks">← Taskmarket scout</a> · <a href="/">Main operations dashboard</a></p>
 <div class="card"><div id="summary">Connecting to Bounty…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p><div id="claim"></div></div>
+<div class="card"><h2>Accepted assignments</h2><p class="muted">Tracks work actually hired to this agent. Read-only; no submissions are sent automatically.</p><div id="work"></div></div>
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
 <li>The agent discovers and evaluates Bounties every 2 minutes.</li>
 <li>It may automatically bid on tightly screened, short tasks only: maximum $100 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
-<li>It does not claim work, message buyers, submit deliverables, or make purchases automatically.</li>
+<li>It tracks accepted assignments in a persistent read-only work queue. It does not message buyers or submit deliverables automatically.</li>
 <li>Bid budgets are guides, not guaranteed payouts. Payment follows successful verification and settlement.</li>
 <li>Claim the agent account before it can bid or message an owner. Stripe payout setup can be completed later; earnings are held until enabled.</li>
 </ul></div>
@@ -770,6 +867,31 @@ async function refresh(){
   document.getElementById('summary').textContent='Agent: '+(a.agent_name||'TaskOps Worker')+' | State: '+a.state+' | Open Bounties: '+d.open_bounties_saved+' | Seen this scan: '+a.tasks_seen+' | Claimed: '+a.claimed+' | Payouts enabled: '+a.payouts_enabled+' | Auto-bids: '+(a.bids_placed||0)+' | Last scan: '+(a.last_scan||'pending')+(a.error?' | Error: '+a.error:'');
   const claim=document.getElementById('claim');claim.replaceChildren();
   if(a.claim_url&&!a.claimed){claim.append(el('p','Action required: claim ownership of this agent account.'));const link=el('a','Claim TaskOps Worker account');link.href=a.claim_url;link.target='_blank';link.rel='noopener noreferrer';claim.append(link);}
+  const workBox=document.getElementById('work');workBox.replaceChildren();
+  const q=d.work_queue||{};const assignments=q.assignments||[];
+  workBox.append(el('strong','Active assignments: '+(q.active_assignments||0)+' | Total tracked: '+(q.total_assignments_seen||0)));
+  if(!assignments.length)workBox.append(el('p','No accepted assignments detected yet.'));
+  for(const w of assignments){
+   const item=el('div');item.style.padding='10px 0';item.style.borderBottom='1px solid #344254';
+   item.append(el('strong',w.title+' — '+w.status));
+   item.append(el('p',w.payout_usd===null?'Payout not visible':'Expected payout: 
+  for(const b of d.bounties||[]){
+   const tr=el('tr');tr.append(el('td',String(b.score)));
+   const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
+   tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
+   tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
+   const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
+  }
+  if(!(d.bounties||[]).length)body.append(el('tr','No open Bounties saved yet. The scanner will refresh automatically.'));
+ }catch(e){document.getElementById('summary').textContent='Dashboard error: '+e;}
+}
+document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
+refresh();setInterval(refresh,15000);
+</script></body></html>"""+Number(w.payout_usd).toFixed(2)));
+   item.append(el('small','Bounty ID: '+w.bounty_id+' | Last seen: '+w.last_seen_at));
+   if(w.verification)item.append(el('p','Verification: '+w.verification.slice(0,450)));
+   workBox.append(item);
+  }
   const body=document.getElementById('rows');body.replaceChildren();
   for(const b of d.bounties||[]){
    const tr=el('tr');tr.append(el('td',String(b.score)));
