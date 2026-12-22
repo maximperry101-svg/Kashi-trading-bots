@@ -24,7 +24,7 @@ MIN_VOLUME=float(os.getenv("PAPER_MIN_VOLUME_24H","0"))
 MIN_EDGE=float(os.getenv("PAPER_MIN_EDGE","0.10"))
 client=None
 OPENAI_KEY_CONFIGURED=False
-running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0}
+running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0,"local_screen":{"as_of":None,"candidate_count":0,"top_candidates":[],"analysis_available":False}}
 TEAM={
 "trader_fundamentals":"INDEPENDENT TRADER 1 — FUNDAMENTALS. Estimate probability from contract wording, event structure, base rates, and durable facts. Do not invent live facts or sources. If current evidence is missing, PASS. You cannot see other traders' work.",
 "trader_rules":"INDEPENDENT TRADER 2 — CONTRACT SPECIALIST. Focus on settlement rules, authority, deadlines, exceptions, ambiguity, and unexpected resolution risks. Do not copy other agents. If rules or quotes are unclear, PASS.",
@@ -123,7 +123,12 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
    results[role]={"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(item.get("reason",""))[:500],"missing_evidence":item.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
   return results
  except Exception as e:
-  if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"analyst_rate_limit")
+  err_text=str(e).lower()
+  if "429" in err_text or "rate_limit_exceeded" in err_text:
+   # Daily request quotas do not recover after a short retry. Open a 24-hour
+   # circuit breaker when the provider explicitly reports a daily limit.
+   daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
+   set_api_cooldown(1440 if daily_limit else 40,"analyst_daily_limit" if daily_limit else "analyst_rate_limit")
   running["last_error"]=str(e)[:1000]
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in active_roles}
@@ -222,8 +227,8 @@ async def run_cycle():
    if ticker: c.execute("INSERT OR REPLACE INTO snapshots(ticker,updated_at,data) VALUES(?,?,?)",(ticker,now(),json.dumps(m)))
   c.commit(); c.close()
   if not client:
-   running["state"]="blocked"; running["current_task"]="Market feed is live; set OPENAI_API_KEY for agent analysis"
-   log("system","markets_fetched_no_ai",{"markets":len(markets)}); return
+   running["state"]="degraded"; running["current_task"]="Local market screening only; AI analysis unavailable"
+   log("system","markets_fetched_no_ai",{"markets":len(markets),"mode":"local_screen_only"})
   candidates=[]
   filter_counts={"status_open":0,"not_expired":0,"not_multivariate":0,"volume_ok":0,"usable_quotes":0}
   current_time=datetime.now(timezone.utc)
@@ -269,11 +274,16 @@ async def run_cycle():
     except (TypeError,ValueError): pass
   log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
   # Prioritize liquid, near-term contracts. Long-dated markets are excluded above.
-  candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)[:MAX_MARKETS_PER_CYCLE]
-  running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
+  candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)
+  running["local_screen"]={"as_of":now(),"candidate_count":len(candidates),"analysis_available":bool(client),"top_candidates":[{"ticker":m.get("ticker"),"title":m.get("title"),"volume_24h":num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),"yes_ask":get_price(m,"yes_ask_dollars","yes_ask"),"no_ask":get_price(m,"no_ask_dollars","no_ask"),"close_time":m.get("close_time") or m.get("expiration_time")} for m in candidates[:10]]}
+  candidates=candidates[:MAX_MARKETS_PER_CYCLE]
+  running["current_task"]=f"Local screening complete; AI analysis of {len(candidates)} finalists" if client else f"Local screening complete; {len(candidates)} finalists queued, AI unavailable"
   for idx,m in enumerate(candidates):
    if api_cooldown_active():
     running["state"]="paused"; running["current_task"]="Waiting for OpenAI rate-limit cooldown to expire"; break
+   if not client:
+    log("market_scanner","candidate_queued_for_ai",{"ticker":m.get("ticker"),"title":m.get("title"),"reason":"Local filters passed; no AI call made because API key is unavailable or circuit breaker is active."})
+    continue
    running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
    spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
    if current_spend>=4.50:
@@ -313,6 +323,8 @@ async def run_cycle():
    cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
    cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
    running["state"]="paused"; running["current_task"]="Paused by OpenAI rate-limit cooldown until "+cooldown_until
+  elif not client:
+   running["state"]="degraded"; running["current_task"]="Local market screening complete; no AI calls or simulated trades made"
   else:
    running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
   running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates),"paused":api_cooldown_active()})
