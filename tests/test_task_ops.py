@@ -48,3 +48,75 @@ def test_scout_does_not_implement_wallet_or_submission_actions():
     assert "taskmarket task submit" not in source
     assert "private_key" not in source
     assert "wallet import" not in source
+
+
+
+def test_closed_expired_and_malformed_expiry_tasks_are_not_current():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    assert task_ops._is_current_open_task("open", (now + timedelta(hours=1)).isoformat(), now)
+    assert task_ops._is_current_open_task("open", None, now)
+    assert not task_ops._is_current_open_task("completed", (now + timedelta(hours=1)).isoformat(), now)
+    assert not task_ops._is_current_open_task("open", (now - timedelta(seconds=1)).isoformat(), now)
+    assert not task_ops._is_current_open_task("open", "not-a-date", now)
+
+
+def test_public_task_details_exposes_only_review_fields():
+    details = task_ops._public_task_details({
+        "description": "Find five public company websites.",
+        "verification": "Each row must have a source.",
+        "privateKey": "never expose",
+        "requesterEmail": "private@example.com",
+    })
+    assert details["description"] == "Find five public company websites."
+    assert details["verification"] == "Each row must have a source."
+    assert "privateKey" not in details
+    assert "requesterEmail" not in details
+
+
+def test_task_status_excludes_stale_rows_but_preserves_history():
+    import json
+    import os
+    import tempfile
+    from datetime import datetime, timedelta, timezone
+
+    with tempfile.TemporaryDirectory() as tmp:
+        original_db = task_ops.DB
+        try:
+            task_ops.DB = os.path.join(tmp, "task-status.db")
+            conn = task_ops._db()
+            now = datetime.now(timezone.utc)
+            base = (
+                "id", "REF", "Task", 5.0, 5.0, "USDC (Base)", 8453, "bounty",
+                "open", now.isoformat(), (now + timedelta(hours=1)).isoformat(),
+                0, 0, 80, "research", "[]", "test", json.dumps({
+                    "description": "Public task brief",
+                    "verification": "Source URLs required",
+                    "requesterEmail": "private@example.com",
+                }), now.isoformat(),
+            )
+            def insert(row):
+                conn.execute(
+                    """INSERT INTO task_opportunities (
+                    task_id,reference_code,title,reward_usd,total_reward_usd,token,chain_id,mode,
+                    status,created_at,expires_at,platform_fee_bps,submission_count,score,category,
+                    blockers_json,rationale,task_json,last_seen_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", row
+                )
+            insert(base)
+            expired = list(base); expired[0] = "expired"; expired[10] = (now - timedelta(hours=1)).isoformat()
+            insert(tuple(expired))
+            closed = list(base); closed[0] = "closed"; closed[8] = "completed"
+            insert(tuple(closed))
+            conn.commit()
+            conn.close()
+            result = task_ops.task_status()
+            assert result["active_open_count"] == 1
+            assert result["stale_saved_count"] == 2
+            assert result["tasks_total_in_database"] == 3
+            assert len(result["tasks"]) == 1
+            assert result["tasks"][0]["task_details"]["description"] == "Public task brief"
+            assert "requesterEmail" not in result["tasks"][0]["task_details"]
+        finally:
+            task_ops.DB = original_db
