@@ -1,0 +1,387 @@
+"""Read-only Taskmarket opportunity scout.
+
+This module discovers public, escrow-funded tasks and ranks them for a future
+agent worker. It deliberately does not create wallets, claim tasks, submit work,
+or move funds. Those actions require operator onboarding and explicit approval.
+"""
+import asyncio
+import json
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+
+DB = os.getenv("DATABASE_PATH", "/data/agent.db")
+TASKMARKET_API = os.getenv("TASKMARKET_API_URL", "https://api.taskmarket.dev").rstrip("/")
+SCAN_INTERVAL = max(900, int(os.getenv("TASK_SCAN_INTERVAL_SECONDS", "1800")))
+router = APIRouter()
+scout_state = {
+    "state": "starting",
+    "last_scan": None,
+    "next_scan_seconds": SCAN_INTERVAL,
+    "tasks_seen": 0,
+    "eligible_candidates": 0,
+    "error": None,
+    "mode": "read-only discovery; no wallet, claims, or submissions",
+}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _db():
+    os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
+    conn = sqlite3.connect(DB, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS task_opportunities (
+            task_id TEXT PRIMARY KEY,
+            reference_code TEXT,
+            title TEXT,
+            reward_usd REAL,
+            total_reward_usd REAL,
+            token TEXT,
+            chain_id INTEGER,
+            mode TEXT,
+            status TEXT,
+            created_at TEXT,
+            expires_at TEXT,
+            platform_fee_bps INTEGER,
+            submission_count INTEGER,
+            score INTEGER,
+            category TEXT,
+            blockers_json TEXT,
+            rationale TEXT,
+            task_json TEXT,
+            last_seen_at TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS task_scout_state (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )"""
+    )
+    conn.commit()
+    return conn
+
+
+def _usd(value: Any) -> float:
+    try:
+        return float(value or 0) / 1_000_000
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _classify(task: dict) -> dict:
+    description = str(task.get("description") or "")
+    title = str(task.get("title") or "")
+    text = (title + " " + description).lower()
+    mode = str(task.get("mode") or "bounty").lower()
+    chain_id = int(task.get("chainId") or 0)
+    campaign = task.get("campaignCard") or {}
+    total_reward = _usd(task.get("reward"))
+    unit_reward = _usd(campaign.get("unitPrice")) if mode == "campaign" else total_reward
+    if unit_reward <= 0:
+        unit_reward = total_reward
+
+    categories = [
+        ("research", ("research", "sources", "market scan", "competitor", "fact-check")),
+        ("data", ("spreadsheet", "csv", "data extraction", "structured data", "database")),
+        ("writing", ("report", "summary", "documentation", "write", "editing")),
+        ("software", ("python", "javascript", "typescript", "bug", "api", "code", "test suite")),
+        ("qa", ("qa", "quality assurance", "test plan", "reproduce", "validation")),
+        ("creative", ("video", "music", "song", "animation", "voiceover", "logo", "illustration")),
+    ]
+    category = "general"
+    for name, terms in categories:
+        if any(term in text for term in terms):
+            category = name
+            break
+
+    blockers = []
+    identity = task.get("identity") or []
+    verified_by = task.get("verifiedBy") or []
+    if "tap:identity:verified" in verified_by:
+        blockers.append("Requires Visa TAP verification; not currently configured.")
+    if "erc8004:reputation:reputable" in identity:
+        blockers.append("Requires five accepted jobs in the last 12 months.")
+    elif "erc8004:identity:registered" in identity:
+        blockers.append("Requires an ERC-8004 worker identity.")
+    if task.get("stakeRequired"):
+        blockers.append("Requires a worker stake/deposit.")
+    if category == "creative":
+        blockers.append("Creative production task; specialist tooling and human review likely.")
+    if any(term in text for term in ("three consecutive days", "recurring job", "cron", "daily execution")):
+        blockers.append("Requires a multi-day recurring run; not a quick first payout.")
+    if any(term in text for term in ("log in", "create an account", "credit card", "bank card", "identity verification")):
+        blockers.append("Requires external account access or identity steps.")
+    if mode == "campaign":
+        blockers.append("Campaign pricing is per unit; verify remaining units and acceptance rules.")
+    if chain_id == 4217:
+        token = "OUSD (Tempo)"
+    elif chain_id == 8453:
+        token = "USDC (Base)"
+    else:
+        token = "Unknown token/network"
+
+    competition = int(task.get("submissionCount") or 0)
+    if campaign:
+        competition = max(competition, int(campaign.get("enteredCount") or 0))
+    score = 35
+    if category in ("research", "data", "writing", "software", "qa"):
+        score += 25
+    elif category == "creative":
+        score -= 15
+    if mode == "bounty":
+        score += 10
+    if 1 <= unit_reward <= 25:
+        score += 10
+    elif unit_reward > 25:
+        score += 5
+    if competition == 0:
+        score += 10
+    elif competition > 20:
+        score -= min(25, competition // 2)
+    if task.get("verifiedBy") or identity or task.get("stakeRequired"):
+        score -= 25
+    if any("multi-day" in item or "external account" in item for item in blockers):
+        score -= 15
+    score = max(0, min(100, score))
+
+    if any("Requires" in item for item in blockers):
+        recommendation = "blocked until verified"
+    elif score >= 65:
+        recommendation = "priority review"
+    elif score >= 45:
+        recommendation = "review if capacity allows"
+    else:
+        recommendation = "low priority / likely poor fit"
+
+    rationale = (
+        f"{category.title()} task; {competition} recorded entries/submissions; "
+        f"score is a rules-based triage estimate, not a probability of winning."
+    )
+    return {
+        "task_id": str(task.get("id") or ""),
+        "reference_code": task.get("referenceCode"),
+        "title": title or (description.splitlines()[0][:120] if description else "Untitled task"),
+        "reward_usd": round(unit_reward, 4),
+        "total_reward_usd": round(total_reward, 4),
+        "token": token,
+        "chain_id": chain_id,
+        "mode": mode,
+        "status": task.get("status"),
+        "created_at": task.get("createdAt"),
+        "expires_at": task.get("expiryTime"),
+        "platform_fee_bps": int(task.get("platformFeeBps") or 0),
+        "submission_count": competition,
+        "score": score,
+        "category": category,
+        "blockers": blockers,
+        "rationale": rationale,
+        "recommendation": recommendation,
+        "requester": task.get("requesterDisplayName"),
+        "url": "https://taskmarket.dev/",
+    }
+
+
+async def scan_taskmarket() -> dict:
+    scout_state["state"] = "scanning"
+    scout_state["error"] = None
+    try:
+        collected = {}
+        params = {"status": "open", "limit": 100, "sort": "reward_desc"}
+        async with httpx.AsyncClient(
+            timeout=25,
+            headers={"User-Agent": "AI-Task-Operations-Scout/1.0"},
+        ) as client:
+            for _ in range(2):
+                response = await client.get(TASKMARKET_API + "/api/tasks", params=params)
+                response.raise_for_status()
+                payload = response.json()
+                for task in payload.get("tasks", []):
+                    task_id = str(task.get("id") or "")
+                    if task_id:
+                        collected[task_id] = task
+                cursor = payload.get("nextCursor")
+                if not payload.get("hasMore") or not cursor:
+                    break
+                params["cursor"] = cursor
+
+        conn = _db()
+        seen = utcnow()
+        saved = 0
+        eligible = 0
+        for task in collected.values():
+            item = _classify(task)
+            expiry = item.get("expires_at")
+            if expiry:
+                try:
+                    exp = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+                    if exp <= datetime.now(timezone.utc):
+                        continue
+                except ValueError:
+                    pass
+            eligible += 1
+            conn.execute(
+                """INSERT INTO task_opportunities (
+                    task_id, reference_code, title, reward_usd, total_reward_usd,
+                    token, chain_id, mode, status, created_at, expires_at,
+                    platform_fee_bps, submission_count, score, category,
+                    blockers_json, rationale, task_json, last_seen_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    reference_code=excluded.reference_code, title=excluded.title,
+                    reward_usd=excluded.reward_usd, total_reward_usd=excluded.total_reward_usd,
+                    token=excluded.token, chain_id=excluded.chain_id, mode=excluded.mode,
+                    status=excluded.status, created_at=excluded.created_at,
+                    expires_at=excluded.expires_at, platform_fee_bps=excluded.platform_fee_bps,
+                    submission_count=excluded.submission_count, score=excluded.score,
+                    category=excluded.category, blockers_json=excluded.blockers_json,
+                    rationale=excluded.rationale, task_json=excluded.task_json,
+                    last_seen_at=excluded.last_seen_at""",
+                (
+                    item["task_id"], item["reference_code"], item["title"],
+                    item["reward_usd"], item["total_reward_usd"], item["token"],
+                    item["chain_id"], item["mode"], item["status"], item["created_at"],
+                    item["expires_at"], item["platform_fee_bps"], item["submission_count"],
+                    item["score"], item["category"], json.dumps(item["blockers"]),
+                    item["rationale"], json.dumps(task, default=str), seen,
+                ),
+            )
+            saved += 1
+        conn.execute(
+            "INSERT OR REPLACE INTO task_scout_state(key,value) VALUES('last_scan',?)",
+            (seen,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO task_scout_state(key,value) VALUES('last_count',?)",
+            (str(saved),),
+        )
+        conn.commit()
+        conn.close()
+        scout_state.update({
+            "state": "online",
+            "last_scan": seen,
+            "tasks_seen": len(collected),
+            "eligible_candidates": eligible,
+            "error": None,
+        })
+        return {"ok": True, "tasks_seen": len(collected), "saved": saved, "eligible_candidates": eligible, "last_scan": seen}
+    except Exception as exc:
+        scout_state.update({"state": "error", "error": str(exc)[:500]})
+        return {"ok": False, "error": str(exc)[:500]}
+
+
+async def task_worker():
+    while True:
+        await scan_taskmarket()
+        await asyncio.sleep(SCAN_INTERVAL)
+
+
+def task_status(limit: int = 30) -> dict:
+    conn = _db()
+    rows = conn.execute(
+        """SELECT task_id, reference_code, title, reward_usd, total_reward_usd,
+        token, chain_id, mode, status, created_at, expires_at, platform_fee_bps,
+        submission_count, score, category, blockers_json, rationale, last_seen_at
+        FROM task_opportunities ORDER BY score DESC, reward_usd DESC LIMIT ?""",
+        (max(1, min(100, limit)),),
+    ).fetchall()
+    conn.close()
+    tasks = []
+    for row in rows:
+        item = dict(row)
+        item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
+        item["recommendation"] = (
+            "blocked until verified" if any("Requires" in x for x in item["blockers"])
+            else "priority review" if item["score"] >= 65
+            else "review if capacity allows" if item["score"] >= 45
+            else "low priority / likely poor fit"
+        )
+        item["url"] = "https://taskmarket.dev/"
+        tasks.append(item)
+    conn = _db()
+    totals = conn.execute(
+        "SELECT COUNT(*) AS n, COALESCE(MAX(last_seen_at),'') AS last_scan FROM task_opportunities"
+    ).fetchone()
+    conn.close()
+    return {
+        "status": scout_state,
+        "source": "Taskmarket public task API",
+        "automation": "Read-only discovery only. No wallet is configured; no task is claimed or submitted.",
+        "tasks_total_in_database": totals["n"],
+        "last_scan": scout_state.get("last_scan") or totals["last_scan"] or None,
+        "tasks": tasks,
+    }
+
+
+@router.get("/api/taskops/status")
+def taskops_status():
+    return task_status()
+
+
+@router.post("/api/taskops/scan")
+async def taskops_scan():
+    last = scout_state.get("last_scan")
+    if last:
+        try:
+            elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds()
+            if elapsed < 60:
+                return {"ok": False, "message": "A scan completed less than 60 seconds ago.", "status": task_status(10)}
+        except ValueError:
+            pass
+    result = await scan_taskmarket()
+    return {"scan": result, "status": task_status()}
+
+
+@router.get("/tasks", response_class=HTMLResponse)
+def taskops_dashboard():
+    return """<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Task Operations</title>
+<style>
+body{font:15px system-ui;max-width:1150px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}
+.card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}
+button{padding:10px 14px;border:0;border-radius:7px;background:#80b7ff;color:#10151d;font-weight:700}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;border-bottom:1px solid #344254;vertical-align:top}
+small,.muted{color:#aab8c8}.score{font-weight:700}
+</style></head><body>
+<h1>AI Task Operations</h1>
+<p class="muted">Live public-task discovery. This version scouts and ranks work; it does not claim tasks or move money.</p>
+<div class="card"><div id="summary">Loading task marketplace data…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p></div>
+<div class="card"><h2>Best current opportunities</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Task</th><th>Pay / unit</th><th>Entries</th><th>Type</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<div class="card"><h2>Operating limits</h2><ul>
+<li>Public task discovery is free; the scanner uses no OpenAI calls.</li>
+<li>Task rewards are not guaranteed earnings. A requester must accept the submission.</li>
+<li>Taskmarket pays USDC on Base or OUSD on Tempo. A worker wallet and required identity checks are needed before paid submissions.</li>
+<li>No deposits, wallet creation, claims, bids, submissions, or withdrawals are performed by this service.</li>
+</ul></div>
+<script>
+function el(tag,txt){const n=document.createElement(tag);n.textContent=txt??'';return n;}
+async function refresh(){
+ const r=await fetch('/api/taskops/status');const d=await r.json();
+ const s=d.status||{};
+ document.getElementById('summary').textContent='State: '+s.state+' | Tasks scanned: '+s.tasks_seen+' | Current candidates: '+s.eligible_candidates+' | Last scan: '+(d.last_scan||'pending')+' | Mode: '+d.automation+(s.error?' | Error: '+s.error:'');
+ const body=document.getElementById('rows');body.replaceChildren();
+ for(const t of d.tasks||[]){
+  const tr=el('tr');tr.append(el('td',String(t.score)));
+  const td=el('td');td.append(el('strong',t.title));td.append(el('br'));td.append(el('small',(t.reference_code||'')+' · '+(t.token||'')));
+  if(t.expires_at)td.append(el('div','Expires: '+t.expires_at));
+  tr.append(td);tr.append(el('td','$'+Number(t.reward_usd||0).toFixed(2)+(t.mode==='campaign'?' per unit':'')+(t.platform_fee_bps?' · fee '+(t.platform_fee_bps/100)+'%':'')));
+  tr.append(el('td',String(t.submission_count||0)));tr.append(el('td',t.category+' / '+t.mode));
+  const assessment=el('td');assessment.append(el('strong',t.recommendation));for(const b of t.blockers||[]){assessment.append(el('br'));assessment.append(el('small',b));}tr.append(assessment);body.append(tr);
+ }
+ if(!(d.tasks||[]).length)body.append(el('tr','No tasks saved yet. Wait for the first scan or tap Scan now.'));
+}
+document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/taskops/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
+refresh();setInterval(refresh,30000);
+</script></body></html>"""
