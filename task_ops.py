@@ -180,6 +180,12 @@ def _classify(task: dict) -> dict:
         "on-chain transaction", "on chain transaction",
     )):
         blockers.append("Requires worker-wallet binding or an on-chain transaction; manual onboarding is required.")
+    if any(term in text for term in (
+        "publish it on x", "publish on x", "share it on x", "share on x",
+        "publish and share", "post on x", "post to instagram", "publish to instagram",
+        "post to tiktok", "publish to youtube", "publish-ready",
+    )):
+        blockers.append("Requires external social publishing or account posting; owner approval is required.")
     if category == "creative":
         blockers.append("Creative production task; specialist tooling and human review likely.")
     if any(term in text for term in ("three consecutive days", "recurring job", "cron", "daily execution")):
@@ -200,6 +206,8 @@ def _classify(task: dict) -> dict:
     competition = int(task.get("submissionCount") or 0)
     if campaign:
         competition = max(competition, int(campaign.get("enteredCount") or 0))
+    if competition >= 50 and unit_reward <= 10:
+        blockers.append("High competition for a low unit reward; expected return is poor and needs manual review.")
     score = 35
     if category in ("research", "data", "writing", "software", "qa"):
         score += 25
