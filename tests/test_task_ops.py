@@ -120,3 +120,38 @@ def test_task_status_excludes_stale_rows_but_preserves_history():
             assert "requesterEmail" not in result["tasks"][0]["task_details"]
         finally:
             task_ops.DB = original_db
+
+
+
+def test_campaign_without_unit_price_does_not_fall_back_to_total_pool():
+    task = {
+        "id": "task-no-unit",
+        "title": "Campaign research",
+        "description": "Complete one research item.",
+        "reward": "100000000",
+        "chainId": 8453,
+        "mode": "campaign",
+        "campaignCard": {"enteredCount": 2, "unitsLeft": 5},
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["reward_usd"] == 0
+    assert result["total_reward_usd"] == 100
+    assert any("Per-unit campaign reward is missing" in x for x in result["blockers"])
+    assert result["recommendation"] == "manual review required"
+
+
+def test_campaign_with_unit_price_is_manual_review_not_priority():
+    task = {
+        "id": "task-campaign",
+        "title": "One-off campaign research",
+        "description": "Find public company sources.",
+        "reward": "100000000",
+        "chainId": 8453,
+        "mode": "campaign",
+        "campaignCard": {"unitPrice": "1000000", "enteredCount": 1, "unitsLeft": 5},
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["reward_usd"] == 1
+    assert result["recommendation"] == "manual review required"
