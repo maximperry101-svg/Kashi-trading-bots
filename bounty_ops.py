@@ -373,7 +373,7 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     )
     import re
     counts = [int(x) for x in re.findall(
-        r"\b(\d{1,2})\s+(?:distinct\\s+)?(?:brands?|businesses|companies|organizations|entries|items)\\b",
+        r"\b(\d{1,2})\s+(?:distinct\s+)?(?:brands?|businesses|companies|organizations|entries|items)\b",
         text,
     )]
     count = max(counts) if counts else None
