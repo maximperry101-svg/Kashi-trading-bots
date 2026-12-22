@@ -121,6 +121,11 @@ class SupervisorAgentEventFeedTests(unittest.TestCase):
         self.assertEqual(recent[0]["event_type"], "bounty.claimed")
         conn.close()
 
+        reopened = ops_supervisor._db()
+        self.assertEqual(ops_supervisor._agent_event_cursor(reopened), "cursor-2")
+        self.assertEqual(len(ops_supervisor._recent_agent_events(reopened)), 1)
+        reopened.close()
+
     def test_private_message_body_is_not_persisted_in_event_summary(self):
         safe = ops_supervisor._safe_event_data({
             "data": {
