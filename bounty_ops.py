@@ -553,6 +553,7 @@ async def scan_bounties() -> dict:
                 )
             conn.commit()
             conn.close()
+            await _place_screened_bids(client, key, list(collected.values()))
             readiness = agent_info.get("readiness") or {}
             payouts = agent_info.get("payouts") or {}
             state.update({
