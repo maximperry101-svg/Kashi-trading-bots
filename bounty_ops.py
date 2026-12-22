@@ -764,6 +764,94 @@ async def scan_bounties() -> dict:
 
 
 
+def _internal_draft_for_task(task_type: str, title: str, description: str) -> dict | None:
+    """Generate only simple, source-bounded copy drafts; never contact anyone or invent product facts."""
+    combined = (title + " " + description).lower()
+    if task_type == "premium_pen_sales_package":
+        draft = """PREMIUM EVERYDAY PEN — SALES PACKAGE
+
+1) 30–45 SECOND PITCH
+
+A good pen should do more than get the job done. It should feel right in your hand, look at home on your desk, and make the everyday act of writing feel a little more intentional. This is a premium everyday pen for people who appreciate thoughtful design and the small details they use every day. Keep one where ideas happen, carry one into important conversations, or give one to someone who values well-made essentials. Pick it up, write a few lines, and decide whether it belongs in your daily routine.
+
+2) 2–3 MINUTE SALES CONVERSATION
+
+OPEN
+“Can I ask what you usually reach for when you need to write something important?”
+
+DISCOVER
+“Is it whatever pen is nearby, or do you have one you actually enjoy using?”
+“If you use a pen every day, what matters most: comfort, appearance, reliability, or having something that feels a little more personal?”
+
+POSITION
+“That is exactly the idea behind a premium everyday pen. It takes an ordinary object and makes it something you choose rather than something you settle for. It can sit on your desk, travel with you, or make a practical gift. The point is not that you need another pen; it is that the one you reach for most often can feel considered and distinctive.”
+
+INVITE A TRIAL
+“Rather than asking you to take my word for it, try writing with it. Notice the balance and the overall feel for yourself. If it fits the way you like to write, it may be worth making it your everyday pen.”
+
+OBJECTION: “I already have a pen.”
+“That makes sense. Most people do. The question is whether it is the pen you would choose, or simply the one you happen to have. This is an option for upgrading the everyday experience, not replacing something that already works for you.”
+
+OBJECTION: “It is too expensive.”
+“I understand. A basic pen can do the job for less. The value here is in choosing an everyday item you enjoy using and may also be proud to give as a gift. If that difference is not meaningful to you, the less expensive option is the sensible choice.”
+
+OBJECTION: “What makes it different?”
+“I would rather show you than make claims I cannot substantiate. Try it, look it over, and judge the design and writing feel against what you normally use.”
+
+CLOSE
+“Would you like to try it and see whether it feels like the right everyday upgrade?”
+
+3) THREE ONE-LINE VALUE PROPOSITIONS
+• STATUS: A considered desk essential that looks as intentional as the work you do.
+• PRACTICALITY: Make the pen you reach for every day one you actually enjoy using.
+• EMOTION: A small daily ritual, or a useful gift that feels more personal than an ordinary pen.
+
+4) SUGGESTED PRICING STRATEGY
+Treat price as a hypothesis until product cost, materials, positioning, and competitor prices are confirmed. Start by calculating fully landed unit cost, then set a target retail price that preserves room for retailer margin, payment fees, fulfillment, returns, and promotion. Test a core single-pen price against a gift-ready bundle or two-pack; compare conversion and contribution margin rather than revenue alone. Do not advertise a material, durability, refill, or performance advantage unless the product specifications substantiate it.
+
+5) CLOSING LINE
+“Try it for yourself. If it makes the everyday feel a little more considered, make it the pen you reach for next.”
+"""
+        return {
+            "format": "plain_text_document",
+            "text": draft,
+            "basis": "The buyer brief only; no product specifications or performance claims were added.",
+            "qa": [
+                "Includes a 30–45-second pitch.",
+                "Includes a structured 2–3-minute sales conversation.",
+                "Addresses already-have-a-pen, too-expensive, and difference objections.",
+                "Includes three distinct value propositions, a pricing strategy, and a closing line.",
+                "Avoids unsupported product specifications, testimonials, and performance claims.",
+            ],
+        }
+    if task_type == "single_email_draft" and "tilesview" in combined:
+        draft = """Subject: Help customers picture your tiles in their own space
+
+Hi [Name],
+
+Choosing tiles and flooring is easier when customers can picture how the finished room will look. Tilesview.ai is an AI room visualizer designed to help shoppers explore tile and flooring options in a room setting.
+
+Would you be open to a short demo to see how it could fit into your customer experience and product discovery process?
+
+If so, let me know a convenient time and I can share a few options.
+
+Best,
+[Your Name]
+"""
+        return {
+            "format": "email",
+            "text": draft,
+            "basis": "The Bounty brief states that Tilesview.ai is an AI room visualizer for tile and flooring manufacturers and supply-chain businesses.",
+            "qa": [
+                "Includes a subject line and concise body.",
+                "Introduces the AI room visualizer without adding unverified features or performance claims.",
+                "Invites the recipient to book a demo.",
+                "Draft only; no message has been sent.",
+            ],
+        }
+    return None
+
+
 def _build_work_packet(bounty: dict) -> dict | None:
     """Build an internal checklist only after a real hire; never fabricate deliverables."""
     status = str(bounty.get("status") or "").lower()
@@ -845,17 +933,23 @@ def _build_work_packet(bounty: dict) -> dict | None:
             "before research or production begins."
         )
 
+    internal_draft = _internal_draft_for_task(task_type, title, description) if estimated_minutes is not None else None
     return {
         "schema_version": 1,
         "bounty_id": str(bounty.get("_id") or ""),
         "title": title,
-        "status": "ready_for_research" if estimated_minutes is not None else "manual_scope_review",
+        "status": (
+            "draft_ready_for_owner_review" if internal_draft
+            else "ready_for_research" if estimated_minutes is not None
+            else "manual_scope_review"
+        ),
         "task_type": task_type,
         "estimated_minutes": estimated_minutes,
         "estimate_reason": estimate_reason,
         "acceptance_checklist": checklist,
         "evidence_policy": evidence_policy,
-        "deliverable_status": "not_created",
+        "deliverable_status": "draft_created" if internal_draft else "not_created",
+        "internal_draft": internal_draft,
         "owner_approval_required": True,
         "external_contact_allowed": False,
         "submission_enabled": False,
@@ -1100,6 +1194,13 @@ async function refresh(){
     if(packet.acceptance_checklist&&packet.acceptance_checklist.length){
      item.append(el('small','Acceptance checklist:'));
      for(const check of packet.acceptance_checklist)item.append(el('p','• '+check));
+    }
+    if(packet.internal_draft&&packet.internal_draft.text){
+     const preview=el('details');preview.append(el('summary','Preview internal draft — owner review required'));
+     const draftText=el('pre',packet.internal_draft.text);draftText.style.whiteSpace='pre-wrap';draftText.style.maxWidth='900px';draftText.style.font='13px system-ui';draftText.style.color='#d7e3ef';
+     preview.append(draftText);
+     for(const check of packet.internal_draft.qa||[])preview.append(el('p','✓ '+check));
+     item.append(preview);
     }
     item.append(el('small',packet.evidence_policy+' Deliverable: '+packet.deliverable_status+'. Owner approval required; external submission disabled.'));
    }else if(w.status==='claimed'){
