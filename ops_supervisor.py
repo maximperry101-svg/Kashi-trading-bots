@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from control_plane import get_agent_settings
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
@@ -226,8 +227,13 @@ async def supervisor_check() -> dict:
 
 async def supervisor_worker():
     while True:
-        await supervisor_check()
-        await asyncio.sleep(POLL_SECONDS)
+        settings = get_agent_settings('supervisor')
+        if settings.get('enabled') and settings.get('research'):
+            await supervisor_check()
+            await asyncio.sleep(POLL_SECONDS)
+        else:
+            state.update({'state': 'paused', 'last_error': None})
+            await asyncio.sleep(60)
 
 
 @router.get("/api/ops/supervisor")
