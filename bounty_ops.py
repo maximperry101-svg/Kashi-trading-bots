@@ -378,7 +378,12 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
         text,
     )]
     count = max(counts) if counts else None
-    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 15:
+    # Expand the safe public-business research lane to 30 entries. This admits
+    # bounded company lists (e.g. business name + official website) while still
+    # excluding personal contact data, decision-maker enrichment, and larger
+    # lead-generation jobs. The hourly-return gate remains enforced by the
+    # bidder before every bid and after the live terms are re-read.
+    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 30:
         minutes = max(10, count * 2)
         if len(desc) <= 2200 and len(verify) <= 1800:
             return minutes, f"Public-name-and-website list capped at {count} entries; estimated {minutes} minutes."
