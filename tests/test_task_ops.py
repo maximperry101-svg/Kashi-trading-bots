@@ -109,12 +109,17 @@ def test_task_status_excludes_stale_rows_but_preserves_history():
             insert(tuple(expired))
             closed = list(base); closed[0] = "closed"; closed[8] = "completed"
             insert(tuple(closed))
+            unseen = list(base)
+            unseen[0] = "unseen-open"
+            unseen[18] = (now - timedelta(hours=2)).isoformat()
+            insert(tuple(unseen))
             conn.commit()
             conn.close()
             result = task_ops.task_status()
             assert result["active_open_count"] == 1
-            assert result["stale_saved_count"] == 2
-            assert result["tasks_total_in_database"] == 3
+            assert result["snapshot_seen_count"] == 3
+            assert result["stale_saved_count"] == 3
+            assert result["tasks_total_in_database"] == 4
             assert len(result["tasks"]) == 1
             assert result["tasks"][0]["task_details"]["description"] == "Public task brief"
             assert "requesterEmail" not in result["tasks"][0]["task_details"]
