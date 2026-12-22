@@ -27,3 +27,19 @@ Seven-day paper-only competition hosted on Railway.
 - `/`: live dashboard, auto-refreshes every 10 seconds
 - `/health`: health/status
 - `/api/status`: agent scorecards, paper ledger, and event log
+
+
+## AI Task Operations
+
+The app also runs a read-only Taskmarket scout in parallel with the legacy paper-trading worker.
+
+- Open `/tasks` for the live task-opportunity dashboard.
+- `/api/taskops/status` returns current ranked public opportunities.
+- `POST /api/taskops/scan` requests a manual refresh (rate-limited to one scan per minute).
+- Public task listings are refreshed every 30 minutes and stored in the existing persistent SQLite database.
+- Ranking is deterministic triage, not an AI claim that a task will win or pay.
+- The scout makes no OpenAI calls and does not create a wallet, accept terms, stake funds, claim/bid on work, submit deliverables, or withdraw money.
+- Taskmarket payouts use USDC on Base or OUSD on Tempo. A wallet, platform eligibility, and any task-specific identity requirements must be handled before paid work can be submitted.
+- Task rewards are conditional on requester acceptance; open reward pools and per-unit campaign rewards are displayed separately.
+
+The paper-trading system remains paper-only and is not used to fund task operations.
