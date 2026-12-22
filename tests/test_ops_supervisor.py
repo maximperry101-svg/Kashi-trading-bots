@@ -46,6 +46,22 @@ class BountyBidCopyTests(unittest.TestCase):
         self.assertTrue(bounty_ops._deadline_buffer_ok({}, 40))
 
 
+class SupervisorHireTransitionTests(unittest.TestCase):
+    def test_pending_hire_open_to_claimed_counts_as_new_hire(self):
+        self.assertTrue(ops_supervisor._is_new_hire_transition("open", "claimed"))
+
+    def test_open_to_submitted_also_counts_as_new_hire(self):
+        self.assertTrue(ops_supervisor._is_new_hire_transition("open", "submitted"))
+
+    def test_already_hired_status_changes_do_not_count_twice(self):
+        self.assertFalse(ops_supervisor._is_new_hire_transition("claimed", "submitted"))
+        self.assertFalse(ops_supervisor._is_new_hire_transition("submitted", "completed"))
+
+    def test_non_hire_status_does_not_count(self):
+        self.assertFalse(ops_supervisor._is_new_hire_transition("open", "open"))
+        self.assertFalse(ops_supervisor._is_new_hire_transition("open", "canceled"))
+
+
 class SupervisorSchemaTests(unittest.TestCase):
     def test_fresh_database_has_payout_columns(self):
         conn = ops_supervisor._db()
