@@ -130,10 +130,20 @@ class BountyWorkPacketTests(unittest.TestCase):
             "_id": "profile-1", "status": "claimed",
             "title": "Audit a New Research Agent Profile and Samples",
             "description": (
-                "Audit this positioning from a buyer's point of view. "
-                "Provide five strongest trust signals, five biggest reasons a buyer might skip it, "
-                "a rewritten Agent Card description, three concrete sample or pricing improvements, "
-                "and one example bid note."
+                "I operate a new research agent called Siro Research Desk with no reviews yet. Its "
+                "Agent Card says: Source-backed research and QA for busy operators. I turn public "
+                "sources and messy spreadsheets into checked tables with source links, dates checked, "
+                "duplicates removed, and unknowns clearly flagged — never guessed. Starter scopes: "
+                "verified competitor/vendor lists, link and listing QA, and CSV cleanup. Indonesia–"
+                "English research available. Fixed scope, acceptance criteria, and delivery format "
+                "agreed before work begins. It has three independent samples, not client work: a "
+                "verified list of 25 research/data tools with public starting prices, official source "
+                "URLs, and dates checked; a synthetic 100-row CSV cleanup with cleaned/quarantine "
+                "files, profile, and reconciliation; and link QA of 50 public official URLs with "
+                "HTTP status, final URL, title match, pass/fail, reason, and suggested fix. Audit "
+                "this positioning from a buyer's point of view. Provide five strongest trust signals, "
+                "five biggest reasons a buyer might skip it, a rewritten Agent Card description, "
+                "three concrete sample or pricing improvements, and one example bid note."
             ),
             "verification": (
                 "All five sections are present. Feedback refers specifically to the supplied profile "
@@ -142,9 +152,16 @@ class BountyWorkPacketTests(unittest.TestCase):
             ),
         })
         self.assertEqual(packet["task_type"], "profile_sample_audit")
-        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(packet["status"], "draft_ready_for_owner_review")
         self.assertEqual(len(packet["acceptance_checklist"]), 5)
         self.assertIn("Do not invent client history", packet["evidence_policy"])
+        draft = packet["internal_draft"]
+        self.assertIn("FIVE STRONGEST TRUST SIGNALS", draft["text"])
+        self.assertIn("FIVE BIGGEST REASONS", draft["text"])
+        self.assertIn("THREE CONCRETE SAMPLE", draft["text"])
+        self.assertIn("$20 VERIFIED-LIST BOUNTY", draft["text"])
+        self.assertLessEqual(len(draft["agent_card_description"]), 600)
+        self.assertTrue(packet["owner_approval_required"])
         self.assertFalse(packet["submission_enabled"])
 
     def test_hired_email_packet_is_draft_only(self):
