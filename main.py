@@ -15,7 +15,7 @@ KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-a
 STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","100"))
 MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
 MAX_OPEN_EXPOSURE=float(os.getenv("PAPER_MAX_EXPOSURE","10"))
-MIN_VOLUME=float(os.getenv("PAPER_MIN_VOLUME_24H","100"))
+MIN_VOLUME=0.0
 MIN_EDGE=float(os.getenv("PAPER_MIN_EDGE","0.10"))
 client=None
 OPENAI_KEY_CONFIGURED=False
@@ -74,7 +74,7 @@ async def analyst_team(market):
  # One API request returns four role-isolated assessments. This reduces request
  # pressure; the perspectives are separated by prompt, but are not four isolated model calls.
  if not client: return {}
- payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
+ payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","yes_ask_size_fp","no_ask_size_fp","close_time","expiration_time"]}
  roles="\\n".join([f"{role}: {mission}" for role,mission in TEAM.items()])
  assessment={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
  schema={"type":"object","additionalProperties":False,"properties":{role:assessment for role in TEAM},"required":list(TEAM.keys())}
@@ -93,6 +93,10 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
   raw=(resp.output_text or "").strip()
   if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
   obj=json.loads(raw); results={}
+  # Start the seven-day clock only after the first successful AI analysis.
+  c=db()
+  c.execute("INSERT OR IGNORE INTO app_state(key,value) VALUES('challenge_started_at',?)",(now(),))
+  c.commit(); c.close()
   for role in TEAM:
    item=obj[role]; p=num(item.get("probability_yes"),-1); conf=num(item.get("confidence"),-1)
    if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence for "+role)
@@ -179,7 +183,9 @@ async def run_cycle():
    filter_counts["volume_ok"]+=1
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
    no_ask=get_price(m,"no_ask_dollars","no_ask")
-   if not (0<yes_ask<1) or not (0<no_ask<1): continue
+   yes_depth=num(m.get("yes_ask_size_fp"),0)
+   no_depth=num(m.get("no_ask_size_fp"),0)
+   if not (0<yes_ask<1) or not (0<no_ask<1) or max(yes_depth,no_depth)<1: continue
    # A positive best bid is not required when both asks are usable.
    filter_counts["usable_quotes"]+=1
    candidates.append(m)
@@ -235,6 +241,11 @@ async def run_cycle():
   log("system","cycle_error",{"error":str(e)[:1000]})
 async def worker():
  while True:
+  c=db(); row=c.execute("SELECT value FROM app_state WHERE key='challenge_started_at'").fetchone(); c.close()
+  if row:
+   started=datetime.fromisoformat(row["value"])
+   if (datetime.now(timezone.utc)-started).total_seconds()>=7*86400:
+    running["state"]="completed"; running["current_task"]="Seven-day paper challenge complete"; return
   await run_cycle()
   await asyncio.sleep(INTERVAL)
 @asynccontextmanager
@@ -259,8 +270,11 @@ def status():
  exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
  settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
  api_cost_actual=round(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0],6)
+ challenge_row=c.execute("SELECT value FROM app_state WHERE key='challenge_started_at'").fetchone()
  c.close()
- return {"status":running,"config":{"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ challenge_started_at=challenge_row["value"] if challenge_row else None
+ challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
+ return {"status":running,"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
