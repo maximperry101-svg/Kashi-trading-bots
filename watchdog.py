@@ -106,7 +106,7 @@ def watchdog_snapshot():
                 "workers": [], "alerts": [{"severity": "critical", "message": "Watchdog snapshot failed"}]}
 
 
-async def worker_supervisor(worker_factories, poll_seconds=15):
+async def worker_supervisor(worker_factories, poll_seconds=15, backoff_base_seconds=2):
     """Keep one asyncio task alive per worker; restart only tasks that have exited."""
     global _tasks
     for name, factory in worker_factories.items():
