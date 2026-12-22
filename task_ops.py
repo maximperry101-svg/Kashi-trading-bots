@@ -383,9 +383,31 @@ def task_status(limit: int = 30) -> dict:
     tasks = []
     for row in current_rows[:max(1, min(100, limit))]:
         item = dict(row)
-        item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
-        item["task_details"] = _public_task_details(item.pop("task_json", None))
-        item["recommendation"] = _task_recommendation(item["score"], item["blockers"])
+        raw_json = item.pop("task_json", None)
+        item.pop("blockers_json", None)
+        item["task_details"] = _public_task_details(raw_json)
+        # Re-run current policy against the saved public source payload so new
+        # safety rules take effect immediately, without waiting for the next 30-minute scan.
+        try:
+            raw_task = json.loads(raw_json or "{}") if isinstance(raw_json, str) else (raw_json or {})
+        except (TypeError, ValueError):
+            raw_task = {}
+        if isinstance(raw_task, dict) and (raw_task.get("id") or raw_task.get("title")):
+            current = _classify(raw_task)
+            for key in (
+                "reward_usd", "total_reward_usd", "token", "chain_id", "mode",
+                "status", "created_at", "expires_at", "platform_fee_bps",
+                "submission_count", "score", "category", "blockers", "rationale",
+                "recommendation",
+            ):
+                if key in current:
+                    item[key] = current[key]
+        else:
+            try:
+                item["blockers"] = json.loads(row["blockers_json"] or "[]")
+            except (TypeError, ValueError):
+                item["blockers"] = []
+            item["recommendation"] = _task_recommendation(item["score"], item["blockers"])
         item["url"] = "https://taskmarket.dev/"
         tasks.append(item)
 

@@ -128,6 +128,52 @@ def test_task_status_excludes_stale_rows_but_preserves_history():
 
 
 
+def test_task_status_reapplies_current_policy_to_saved_task_json():
+    import json
+    import os
+    import tempfile
+    from datetime import datetime, timedelta, timezone
+
+    with tempfile.TemporaryDirectory() as tmp:
+        original_db = task_ops.DB
+        try:
+            task_ops.DB = os.path.join(tmp, "task-policy-refresh.db")
+            conn = task_ops._db()
+            now = datetime.now(timezone.utc)
+            raw = {
+                "id": "stored-social",
+                "title": "Research competitors and publish on X",
+                "description": "Publish the analysis and share it on X.",
+                "reward": "6000000",
+                "chainId": 8453,
+                "mode": "bounty",
+                "submissionCount": 2,
+                "status": "open",
+                "expiryTime": (now + timedelta(hours=4)).isoformat(),
+            }
+            conn.execute(
+                """INSERT INTO task_opportunities (
+                task_id,reference_code,title,reward_usd,total_reward_usd,token,chain_id,mode,
+                status,created_at,expires_at,platform_fee_bps,submission_count,score,category,
+                blockers_json,rationale,task_json,last_seen_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    "stored-social", "REF", raw["title"], 6.0, 6.0, "USDC (Base)", 8453,
+                    "bounty", "open", now.isoformat(), raw["expiryTime"], 0, 2, 80,
+                    "research", "[]", "old policy result", json.dumps(raw), now.isoformat(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            result = task_ops.task_status()
+            task = result["tasks"][0]
+            assert task["recommendation"] == "blocked until verified"
+            assert any("external social publishing" in x for x in task["blockers"])
+            assert task["rationale"] != "old policy result"
+        finally:
+            task_ops.DB = original_db
+
+
 def test_campaign_without_unit_price_does_not_fall_back_to_total_pool():
     task = {
         "id": "task-no-unit",
