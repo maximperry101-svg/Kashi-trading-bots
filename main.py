@@ -401,3 +401,82 @@ async function refresh(){
 }
 refresh();setInterval(refresh,10000);
 </script></body></html>"""
+
+
+@app.get("/command",response_class=HTMLResponse)
+def business_command_center():
+ return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Business Command Center</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,-apple-system,Segoe UI,sans-serif;max-width:1050px;margin:0 auto;padding:18px;background:#0d1420;color:#e8eef7}
+h1{font-size:27px;margin:8px 0}h2{font-size:18px;margin:0 0 12px}.muted,.sub{color:#9aabc0}.top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+a{color:#8dc1ff}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}
+.card{background:#172334;border:1px solid #2d4057;border-radius:13px;padding:15px;min-width:0}.metric{font-size:26px;font-weight:750;margin:6px 0}.label{color:#9aabc0;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.pill{display:inline-block;border-radius:99px;padding:4px 9px;background:#26384d;font-size:12px}.ok{color:#8ce0b0}.warn{color:#ffd18a}.bad{color:#ff9999}
+.row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #2d4057}.row:last-child{border:0}
+button{background:#8dc1ff;color:#0d1420;border:0;border-radius:8px;padding:10px 14px;font-weight:700}button:disabled{opacity:.5}
+.small{font-size:12px;color:#9aabc0;overflow-wrap:anywhere}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #2d4057;vertical-align:top}
+.scroll{overflow-x:auto}.statusline{margin-top:6px}.section{margin:14px 0}
+</style></head><body>
+<div class="top"><div><div class="label">Operations overview</div><h1>Business Command Center</h1><div class="sub">One place to see what is running, what needs attention, and what has actually paid.</div></div><div><span class="pill" id="updated">Connecting…</span></div></div>
+<div class="actions"><button id="refresh">Refresh now</button><a class="pill" href="/bounty">Bounty work</a><a class="pill" href="/tasks">Taskmarket scout</a><a class="pill" href="/ops">Assignment supervisor</a><a class="pill" href="https://railway.com/project/7cd892f4-f823-4202-bb5c-141afe9a395b" target="_blank" rel="noopener">Research bot runs in Railway ↗</a></div>
+<div class="grid">
+ <div class="card"><div class="label">Confirmed payouts</div><div class="metric" id="paid">$0.00</div><div class="small">Only successful payout records count here.</div></div>
+ <div class="card"><div class="label">Bounty bids placed</div><div class="metric" id="bids">—</div><div class="small" id="bidnote">Loading bid activity…</div></div>
+ <div class="card"><div class="label">Paid-task opportunities</div><div class="metric" id="opps">—</div><div class="small" id="oppnote">Taskmarket scout results.</div></div>
+ <div class="card"><div class="label">System health</div><div class="metric" id="health">Checking</div><div class="small" id="healthnote">Staging app status.</div></div>
+</div>
+<div class="section card"><h2>What needs attention</h2><div id="attention" class="muted">Loading…</div></div>
+<div class="section card"><h2>TaskOps — paid assignment pipeline</h2><div id="taskops">Loading…</div></div>
+<div class="section card"><h2>Taskmarket — public opportunities</h2><div id="taskmarket">Loading…</div></div>
+<div class="section card"><h2>Paper trading lab</h2><div id="paper">Loading…</div><div class="small">Simulated trading only. Paper P&amp;L is not income and is excluded from confirmed payouts.</div></div>
+<div class="section card"><h2>Research automations</h2><p>Digital Product Scout and B2B Revenue Recovery Scout are separate Railway cloud-agent automations. Their run history is not yet wired into this app, so use the Railway link above to inspect their actual reports and failures.</p><div class="small">A bot being enabled or online is not revenue. Count only accepted work and successful payouts.</div></div>
+<div class="small">Auto-refreshes every 20 seconds. This dashboard is read-only; it does not place bids, accept assignments, send messages, spend money, or trade.</div>
+<script>
+const $=id=>document.getElementById(id);
+const money=n=>'$'+(Number(n||0)/100).toFixed(2);
+function setRows(target,items){$(target).innerHTML=items.length?items.map(x=>'<div class="row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join(''):'<span class="muted">No records yet.</span>'}
+async function json(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(url+' returned '+r.status);return r.json()}
+async function refresh(){
+ $('refresh').disabled=true;
+ const problems=[];
+ try{
+  const [b,t,o,s]=await Promise.all([
+   json('/api/bounty/status'),json('/api/taskops/status'),json('/api/ops/supervisor'),json('/api/status')
+  ]);
+  const agent=b.agent||{},sup=o.supervisor||{},taskStatus=t.status||{};
+  const paid=Number(sup.payouts_succeeded_cents||0);
+  $('paid').textContent=money(paid);
+  const bidCount=Number(agent.bids_placed||0);
+  $('bids').textContent=String(bidCount);
+  $('bidnote').textContent=(agent.state||'unknown')+' · last scan '+(agent.last_scan||'not yet recorded');
+  const tasks=t.tasks||[];
+  const qualified=tasks.filter(x=>x.recommendation==='priority review').length;
+  $('opps').textContent=String(qualified);
+  $('oppnote').textContent=tasks.length+' saved listings · '+(taskStatus.state||'scout status unknown');
+  const serviceOk=(s.status&&s.status.state!=='error');
+  $('health').textContent=serviceOk?'Online':'Check';
+  $('health').className='metric '+(serviceOk?'ok':'warn');
+  $('healthnote').textContent='App health endpoint and local workers responding.';
+  const issues=[];
+  if(agent.state!=='online')issues.push('Bounty agent: '+(agent.state||'unknown')+(agent.error?' — '+agent.error:''));
+  if(!agent.claimed)issues.push('Bounty account claim is not confirmed.');
+  if(!agent.payouts_enabled)issues.push('Payout setup is not enabled; earned funds may be held.');
+  if((sup.state||sup.state)==='error')issues.push('Assignment supervisor error: '+(sup.last_error||'see supervisor dashboard'));
+  if(taskStatus.state==='error')issues.push('Taskmarket scout error: '+(taskStatus.error||'see task dashboard'));
+  $('attention').innerHTML=issues.length?issues.map(x=>'<div class="row"><span class="warn">Needs attention</span><span>'+x+'</span></div>').join(''):'<span class="ok">No current issues reported by the connected app workers.</span>';
+  setRows('taskops',[
+   ['Bounty agent',agent.state||'unknown'],['Account claimed',agent.claimed?'Yes':'Not confirmed'],['Payouts enabled',agent.payouts_enabled?'Yes':'No'],['Bids attempted',String(agent.bids_attempted||0)],['Bids placed',String(agent.bids_placed||0)],['Hires detected',String(sup.new_hires_detected||0)],['Completed assignments',String(sup.completed_count||0)],['Successful payouts',money(paid)]
+  ]);
+  const top=tasks.slice(0,5).map(x=>'<tr><td>'+x.score+'</td><td>'+x.title+'</td><td>'+(x.reward_usd==null?'—':'$'+Number(x.reward_usd).toFixed(2))+'</td><td>'+x.recommendation+'</td></tr>').join('');
+  $('taskmarket').innerHTML=tasks.length?'<div class="scroll"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Reward guide</th><th>Screen</th></tr></thead><tbody>'+top+'</tbody></table></div>':'<span class="muted">No listings saved yet.</span>';
+  const paper=s.paper||{};
+  $('paper').innerHTML='<div class="row"><span>Realized paper P&amp;L</span><strong>'+('$'+Number(paper.realized_gross_pnl||0).toFixed(2))+'</strong></div><div class="row"><span>Open simulated positions</span><strong>'+String((paper.trades||[]).filter(x=>x.status==='open').length)+'</strong></div><div class="row"><span>Open exposure</span><strong>'+('$'+Number(paper.open_exposure||0).toFixed(2))+'</strong></div><div class="row"><span>API cost recorded</span><strong>'+('$'+Number((s.config||{}).api_cost_actual_usd||0).toFixed(4))+'</strong></div>';
+  $('updated').textContent='Updated '+new Date().toLocaleTimeString();
+ }catch(e){problems.push(String(e));$('attention').textContent='Dashboard could not load all data: '+problems.join('; ');$('health').textContent='Partial';$('health').className='metric warn';}
+ finally{$('refresh').disabled=false}
+}
+$('refresh').addEventListener('click',refresh);refresh();setInterval(refresh,20000);
+</script></body></html>"""
