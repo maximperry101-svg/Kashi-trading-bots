@@ -429,6 +429,12 @@ def bounty_status(limit: int = 50) -> dict:
         item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
         guide = item.get("payout_cents") if item.get("payout_cents") is not None else item.get("budget_cents")
         item["budget_or_payout_usd"] = round(guide / 100, 2) if guide is not None else None
+        item["recommendation"] = (
+            "exclude" if any("out-of-pocket" in x or "unclaimed" in x for x in item["blockers"])
+            else "priority review" if item["score"] >= 70
+            else "review if capacity allows" if item["score"] >= 50
+            else "low priority"
+        )
         items.append(item)
     return {
         "agent": {k: v for k, v in state.items() if k != "readiness"},
