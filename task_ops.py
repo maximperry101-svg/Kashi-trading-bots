@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from control_plane import get_agent_settings
-from fastapi import APIRouter
+from control_plane import get_agent_settings, require_owner
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 DB = os.getenv("DATABASE_PATH", "/data/agent.db")
@@ -336,7 +336,8 @@ def taskops_status():
 
 
 @router.post("/api/taskops/scan")
-async def taskops_scan():
+async def taskops_scan(request: Request):
+    require_owner(request)
     last = scout_state.get("last_scan")
     if last:
         try:
