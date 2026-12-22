@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+from control_plane import get_agent_settings
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
@@ -283,8 +284,13 @@ async def scan_taskmarket() -> dict:
 
 async def task_worker():
     while True:
-        await scan_taskmarket()
-        await asyncio.sleep(SCAN_INTERVAL)
+        settings = get_agent_settings('market-scout')
+        if settings.get('enabled') and settings.get('research'):
+            await scan_taskmarket()
+            await asyncio.sleep(SCAN_INTERVAL)
+        else:
+            scout_state.update({'state': 'paused', 'error': None, 'mode': 'paused by owner controls'})
+            await asyncio.sleep(60)
 
 
 def task_status(limit: int = 30) -> dict:
