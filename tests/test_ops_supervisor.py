@@ -25,6 +25,15 @@ class BountyWorkPacketTests(unittest.TestCase):
             "verification": "10 businesses with name and website.",
         }))
 
+    def test_verification_list_is_normalized_into_checklist_items(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "hired-list", "status": "claimed", "title": "Find 10 small businesses",
+            "description": "Find 10 small businesses and provide official websites.",
+            "verification": ["10 distinct small businesses", "Each has an official website URL"],
+        })
+        self.assertEqual(len(packet["acceptance_checklist"]), 2)
+
+
     def test_hired_business_list_packet_contains_acceptance_and_evidence_rules(self):
         packet = bounty_ops._build_work_packet({
             "_id": "hired-1", "status": "claimed", "title": "Find 10 small businesses",
@@ -47,7 +56,7 @@ class BountyWorkPacketTests(unittest.TestCase):
             "verification": "One concise email draft, not sent.",
         })
         self.assertEqual(packet["task_type"], "single_email_draft")
-        self.assertIn("do not send", packet["evidence_policy"])
+        self.assertIn("do not send", packet["evidence_policy"].lower())
 
     def test_unsupported_hired_scope_is_held_for_manual_review(self):
         packet = bounty_ops._build_work_packet({
