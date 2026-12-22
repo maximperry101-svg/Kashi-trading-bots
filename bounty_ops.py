@@ -1128,7 +1128,7 @@ def _render_pdf_document(title: str, body: str) -> bytes:
         if not line:
             story.append(Spacer(1, 3))
             continue
-        if re.match(r"^\\d+[.)]\\s+|^\\d+\\)\\s+", line) or (line.isupper() and len(line) < 95):
+        if re.match(r"^\d+[.)]\s+", line) or (line.isupper() and len(line) < 95):
             story.append(Paragraph(escape(line), styles["Section"]))
         elif line in {"OPEN", "DISCOVER", "POSITION", "INVITE A TRIAL", "CLOSE"} or line.startswith("OBJECTION:"):
             story.append(Paragraph(escape(line), styles["Subhead"]))
