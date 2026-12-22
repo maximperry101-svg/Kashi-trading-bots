@@ -72,7 +72,8 @@ def retry_cooldown_minutes(error_text: str) -> int | None:
         return None
     hours, minutes, seconds = match.groups()
     total_seconds = int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)
-    return max(1, min(1440, int((total_seconds + 59) // 60)))
+    # Honor long provider retry windows (up to seven days) instead of retrying after an arbitrary 24-hour cap.
+    return max(1, min(10080, int((total_seconds + 59) // 60)))
 
 def api_cooldown_active():
  c=db()
