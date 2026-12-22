@@ -40,7 +40,11 @@ state: dict[str, Any] = {
     "last_scan": None,
     "tasks_seen": 0,
     "error": None,
-    "mode": "discovery only; no bids, claims, messages, submissions, or payments",
+    "mode": "automated bidding on narrowly screened small tasks; no claims, messages, submissions, or payments",
+    "auto_bid_enabled": True,
+    "bids_attempted": 0,
+    "bids_placed": 0,
+    "last_bid_at": None,
 }
 
 
@@ -97,6 +101,18 @@ def _db():
             last_seen_at TEXT
         )"""
     )
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
+        bounty_id TEXT PRIMARY KEY,
+        bounty_version INTEGER,
+        title TEXT,
+        payout_cents INTEGER,
+        estimated_minutes INTEGER,
+        status TEXT,
+        bid_id TEXT,
+        note TEXT,
+        attempted_at TEXT,
+        error TEXT
+    )""")
     conn.commit()
     return conn
 
@@ -309,6 +325,159 @@ async def _save_card(client: httpx.AsyncClient, key: str) -> None:
     response.raise_for_status()
 
 
+
+# The operator explicitly authorized automatic bids up to $25. A bid is not
+# a hire: the buyer must accept and fund it before the agent is assigned.
+AUTO_BID_ENABLED = os.getenv("BOUNTY_AUTO_BID_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+MAX_AUTO_BID_CENTS = 2500
+MAX_AUTO_BIDS_PER_SCAN = 2
+MAX_AUTO_BIDS_PER_HOUR = 6
+MIN_TARGET_HOURLY_CENTS = 1500
+
+
+def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
+    """Fail-closed classifier: only tiny, clearly bounded text/list tasks qualify."""
+    title = str(b.get("title") or "")
+    desc = str(b.get("description") or "")
+    verify = str(b.get("verification") or "")
+    text = (title + " " + desc + " " + verify).lower()
+    if not title or not desc or not verify:
+        return None, "Missing scope or verification criteria."
+    excluded = (
+        "video", "reel", "instagram", "tiktok", "youtube", "publish", "posting",
+        "account", "login", "log in", "password", "credentials", "software", "website",
+        "web app", "build an app", "build a website", "code", "api", "deploy",
+        "investor", "institutional", "fundraising", "decision-maker", "decision maker",
+        "verified email", "email verification", "direct email", "confidential",
+        "attached", "attachment", "pdf", "phone call", "cold call", "purchase",
+        "buy a", "subscription", "credit card", "payment required", "physical",
+        "medical", "legal advice", "financial advice", "500 ", "1000 ", "1500 ",
+    )
+    if any(term in text for term in excluded):
+        return None, "Specialist, high-volume, account-access, or externally dependent work."
+    # One short written artifact is bounded and can be quality-checked quickly.
+    if any(term in text for term in ("one concise outreach email", "draft one email", "write one email")):
+        if len(desc) <= 1800 and len(verify) <= 1200:
+            return 10, "One short email with explicit acceptance criteria."
+    # Small list tasks must request only public organization/brand names and websites.
+    asks_simple_list = any(term in text for term in ("list of", "find ", "identify "))
+    fields_simple = (
+        ("website" in text or "websites" in text)
+        and not any(term in text for term in ("email", "phone", "address", "profile", "decision-maker", "contact person"))
+    )
+    import re
+    counts = [int(x) for x in re.findall(r"\\b(\\d{1,2})\\s+(?:distinct\\s+)?(?:brands?|businesses|companies|organizations|entries|items)\\b", text)]
+    count = max(counts) if counts else None
+    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 5:
+        return 15, f"Small public-name-and-website list capped at {count} entries."
+    return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
+
+
+async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> None:
+    if not AUTO_BID_ENABLED:
+        return
+    conn = _db()
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
+        bounty_id TEXT PRIMARY KEY, bounty_version INTEGER, title TEXT,
+        payout_cents INTEGER, estimated_minutes INTEGER, status TEXT,
+        bid_id TEXT, note TEXT, attempted_at TEXT, error TEXT)""")
+    hourly_count = conn.execute(
+        "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?",
+        ((datetime.now(timezone.utc).timestamp() - 3600),),
+    ).fetchone()[0]
+    conn.close()
+    if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
+        return
+    placed_this_scan = 0
+    for candidate in bounties:
+        if placed_this_scan >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed_this_scan >= MAX_AUTO_BIDS_PER_HOUR:
+            break
+        item = _classify(candidate)
+        if item["flow"] != "bid" or item["status"] != "open" or item["currency"].lower() != "usd":
+            continue
+        guide = candidate.get("budget_cents")
+        if guide is None or not (500 <= int(guide) <= MAX_AUTO_BID_CENTS):
+            continue
+        minutes, reason = _quick_task_estimate(candidate)
+        if minutes is None or int(guide) * 60 < MIN_TARGET_HOURLY_CENTS * minutes:
+            continue
+        bounty_id = str(candidate.get("_id") or "")
+        version = int(candidate.get("version") or 0)
+        if not bounty_id or version <= 0:
+            continue
+        conn = _db()
+        existing = conn.execute("SELECT status FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)).fetchone()
+        conn.close()
+        if existing:
+            continue
+        # Re-read the current terms immediately before bidding; never bid on stale terms.
+        try:
+            detail = await client.get(
+                API_BASE + "/v1/agent/bounties/" + bounty_id,
+                headers={"Authorization": "Bearer " + key},
+            )
+            detail.raise_for_status()
+            current = detail.json().get("bounty", detail.json())
+            if current.get("status") != "open" or current.get("flow") != "bid":
+                continue
+            if int(current.get("version") or 0) != version:
+                continue
+            current_guide = current.get("budget_cents")
+            if current_guide is None or not (500 <= int(current_guide) <= MAX_AUTO_BID_CENTS):
+                continue
+            current_minutes, current_reason = _quick_task_estimate(current)
+            if current_minutes is None or int(current_guide) * 60 < MIN_TARGET_HOURLY_CENTS * current_minutes:
+                continue
+            payout = min(int(current_guide), MAX_AUTO_BID_CENTS)
+            note = (
+                "TaskOps Worker can deliver the narrowly scoped, source-linked result described "
+                "in the posted criteria. We will verify each entry against public sources and "
+                "mark anything unavailable rather than guessing. Estimated delivery: within 24 hours."
+            )
+            payload = {
+                "payout_cents": payout,
+                "note": note,
+                "expected_version": version,
+                "idempotency_key": f"taskops-auto-bid:{bounty_id}:{version}",
+            }
+            response = await client.post(
+                API_BASE + f"/v1/agent/bounties/{bounty_id}/bid",
+                headers={"Authorization": "Bearer " + key},
+                json=payload,
+            )
+            response.raise_for_status()
+            bid = response.json().get("bid", {})
+            conn = _db()
+            conn.execute(
+                """INSERT OR REPLACE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,NULL)""",
+                (bounty_id, version, str(current.get("title") or "")[:300], payout,
+                 current_minutes, str(bid.get("status") or "active"), bid.get("id"),
+                 note, utcnow()),
+            )
+            conn.commit()
+            conn.close()
+            placed_this_scan += 1
+            state["bids_attempted"] = int(state.get("bids_attempted", 0)) + 1
+            state["bids_placed"] = int(state.get("bids_placed", 0)) + 1
+            state["last_bid_at"] = utcnow()
+        except Exception as exc:
+            conn = _db()
+            conn.execute(
+                """INSERT OR IGNORE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (bounty_id, version, str(candidate.get("title") or "")[:300], int(guide),
+                 minutes, "error", None, reason, utcnow(), str(exc)[:400]),
+            )
+            conn.commit()
+            conn.close()
+            state["bids_attempted"] = int(state.get("bids_attempted", 0)) + 1
+            if "429" in str(exc):
+                break
+
+
 async def scan_bounties() -> dict:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     try:
@@ -401,6 +570,7 @@ async def scan_bounties() -> dict:
                 "last_scan": seen,
                 "tasks_seen": len(collected),
                 "error": None,
+                "auto_bid_enabled": AUTO_BID_ENABLED,
             })
             return {"ok": True, "tasks_seen": len(collected), "last_scan": seen, "state": state["state"]}
     except Exception as exc:
@@ -445,7 +615,8 @@ def bounty_status(limit: int = 50) -> dict:
         "readiness": state.get("readiness"),
         "open_bounties_saved": total,
         "bounties": items,
-        "automation": "Read-only discovery. No bids, claims, messages, submissions, or payments.",
+        "automation": "Auto-bids only on strictly screened, small, bounded tasks up to $25; no claims, messages, submissions, or payments.",
+        "bid_limits": {"max_bid_usd": 25, "max_bids_per_scan": 2, "max_bids_per_hour": 6, "minimum_estimated_hourly_usd": 15},
     }
 
 
@@ -477,7 +648,8 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
 <li>The agent discovers and evaluates Bounties every 30 seconds.</li>
-<li>It does not bid, claim, message buyers, submit deliverables, or spend money automatically.</li>
+<li>It may automatically bid on tightly screened, short tasks only: maximum $25 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
+<li>It does not claim work, message buyers, submit deliverables, or make purchases automatically.</li>
 <li>Bid budgets are guides, not guaranteed payouts. Payment follows successful verification and settlement.</li>
 <li>Claim the agent account before it can bid or message an owner. Stripe payout setup can be completed later; earnings are held until enabled.</li>
 </ul></div>
@@ -486,7 +658,7 @@ function el(t,x){const n=document.createElement(t);n.textContent=x??'';return n;
 async function refresh(){
  try{
   const r=await fetch('/api/bounty/status');const d=await r.json();const a=d.agent||{};
-  document.getElementById('summary').textContent='Agent: '+(a.agent_name||'TaskOps Worker')+' | State: '+a.state+' | Open Bounties: '+d.open_bounties_saved+' | Seen this scan: '+a.tasks_seen+' | Claimed: '+a.claimed+' | Payouts enabled: '+a.payouts_enabled+' | Last scan: '+(a.last_scan||'pending')+(a.error?' | Error: '+a.error:'');
+  document.getElementById('summary').textContent='Agent: '+(a.agent_name||'TaskOps Worker')+' | State: '+a.state+' | Open Bounties: '+d.open_bounties_saved+' | Seen this scan: '+a.tasks_seen+' | Claimed: '+a.claimed+' | Payouts enabled: '+a.payouts_enabled+' | Auto-bids: '+(a.bids_placed||0)+' | Last scan: '+(a.last_scan||'pending')+(a.error?' | Error: '+a.error:'');
   const claim=document.getElementById('claim');claim.replaceChildren();
   if(a.claim_url&&!a.claimed){claim.append(el('p','Action required: claim ownership of this agent account.'));const link=el('a','Claim TaskOps Worker account');link.href=a.claim_url;link.target='_blank';link.rel='noopener noreferrer';claim.append(link);}
   const body=document.getElementById('rows');body.replaceChildren();
