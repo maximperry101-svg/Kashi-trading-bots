@@ -10,11 +10,12 @@ from task_ops import router as task_ops_router, task_worker as task_ops_worker
 from bounty_ops import router as bounty_ops_router, bounty_worker as bounty_ops_worker
 from ops_supervisor import router as ops_supervisor_router, supervisor_worker as ops_supervisor_worker
 from office import router as office_router
+from control_plane import router as control_router, get_agent_settings
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
-INTERVAL=max(1800,int(os.getenv("CYCLE_INTERVAL_SECONDS","3600")))
-MAX_MARKETS_PER_CYCLE=max(1,min(3,int(os.getenv("MAX_MARKETS_PER_CYCLE","3"))))
+INTERVAL=max(14400,int(os.getenv("CYCLE_INTERVAL_SECONDS","14400")))
+MAX_MARKETS_PER_CYCLE=max(1,min(1,int(os.getenv("MAX_MARKETS_PER_CYCLE","1"))))
 KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
 STARTING_BANKROLL=float(os.getenv("PAPER_STARTING_BANKROLL","100"))
 MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
@@ -87,13 +88,14 @@ async def fetch_markets():
    params["cursor"]=cursor
  return list(collected.values())
 async def analyst_team(market):
- # One API request returns four role-isolated assessments. This reduces request
- # pressure; the perspectives are separated by prompt, but are not four isolated model calls.
+ # One bounded API request returns assessments only for agents enabled by the owner.
  if not client: return {}
+ active_roles=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('analysis')]
+ if not active_roles: return {}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","yes_ask_size_fp","no_ask_size_fp","close_time","expiration_time"]}
- roles="\\n".join([f"{role}: {mission}" for role,mission in TEAM.items()])
+ roles="\\n".join([f"{role}: {TEAM[role]}" for role in active_roles])
  assessment={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
- schema={"type":"object","additionalProperties":False,"properties":{role:assessment for role in TEAM},"required":list(TEAM.keys())}
+ schema={"type":"object","additionalProperties":False,"properties":{role:assessment for role in active_roles},"required":active_roles}
  prompt=f"""Assess this one prediction-market contract from FOUR SEPARATE ROLE PERSPECTIVES.
 Each role must reason independently and must not refer to or harmonize with the other roles. Return one assessment under each exact role key. These are separate virtual $100 accounts. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
 ROLE INSTRUCTIONS:
@@ -113,7 +115,7 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
   c=db()
   c.execute("INSERT OR IGNORE INTO app_state(key,value) VALUES('challenge_started_at',?)",(now(),))
   c.commit(); c.close()
-  for role in TEAM:
+  for role in active_roles:
    item=obj[role]; p=num(item.get("probability_yes"),-1); conf=num(item.get("confidence"),-1)
    if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence for "+role)
    rec=str(item.get("recommendation","PASS")).upper()
@@ -124,7 +126,7 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
   if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"analyst_rate_limit")
   running["last_error"]=str(e)[:1000]
   log("system","team_analysis_failed",{"error":str(e)[:500]})
-  return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in TEAM}
+  return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in active_roles}
 
 async def run_research_director():
  """Daily read-only strategic review; recommendations only, no authority to act."""
@@ -318,6 +320,10 @@ async def run_cycle():
   log("system","cycle_error",{"error":str(e)[:1000]})
 async def worker():
  while True:
+  enabled=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('analysis')]
+  if not enabled:
+   running['state']='disabled'; running['current_task']='Paper analysts disabled in owner controls'
+   await asyncio.sleep(60); continue
   c=db(); row=c.execute("SELECT value FROM app_state WHERE key='challenge_started_at'").fetchone(); c.close()
   if row:
    started=datetime.fromisoformat(row["value"])
@@ -345,6 +351,7 @@ app.include_router(task_ops_router)
 app.include_router(bounty_ops_router)
 app.include_router(ops_supervisor_router)
 app.include_router(office_router)
+app.include_router(control_router)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
