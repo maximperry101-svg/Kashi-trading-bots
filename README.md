@@ -1,40 +1,29 @@
-# Kalshi Multi-Agent Paper Trading Lab
+# Four-Trader Paper Competition
 
-Railway-hosted autonomous research and paper-trading service.
+Seven-day paper-only competition hosted on Railway.
 
-## What it does
-- Pulls open Kalshi markets from the public REST API (read-only).
-- Filters for liquid markets with usable two-sided quotes.
-- Runs three independent AI estimates in parallel: Researcher A, Researcher B, and Contrarian.
-- Records each estimate, disagreement, estimated edge, and decision rationale.
-- Simulates paper entries only when the consensus, confidence, liquidity, and edge filters pass.
-- Tracks open exposure and settles simulated positions when Kalshi publishes a market result.
-- Exposes a mobile-friendly dashboard and JSON status API.
+- Four independent traders, each with a separate virtual $100 ledger.
+- Traders receive the same public market snapshots but cannot see one another's analyses, trades, or P&L.
+- A rule-based overseer applies common risk limits and records decisions; it does not forecast or force trades.
+- Maximum simulated position cost $2 and maximum open exposure $10 per trader.
+- Dashboard shows virtual equity, realized gross P&L, open exposure, settled trades, wins, and losses.
+- One cycle per hour, up to three markets per cycle; four agent calls per market.
+- No real orders, deposits, or exchange credentials are used.
 
-## Safety
-This application does not contain Kalshi order-placement code and never submits real orders. Paper trades are local SQLite records only. AI probability estimates are unverified model opinions, not calibrated forecasts or a substitute for external research. The dashboard explicitly labels the system as paper-only. No real funds are used.
+## Cost controls
+- Model: gpt-6-luna. Current published standard pricing is $0.10/1M input tokens and $0.50/1M output tokens.
+- API usage depends on actual prompt, reasoning, and output tokens. $5 is a hard target, not a guaranteed bill; check actual API usage and stop the service if spend approaches the cap.
+- Railway hosting, if billed, is separate and counts against the overall challenge budget.
 
-## Railway configuration
-Required:
-- `OPENAI_API_KEY`: OpenAI API key stored as a Railway secret.
-
-Optional:
-- `OPENAI_MODEL`: default `gpt-5-mini`
-- `CYCLE_INTERVAL_SECONDS`: default 600 (10 minutes; minimum 120)
-- `DATABASE_PATH`: default `/data/agent.db`
-- `KALSHI_BASE_URL`: default `https://external-api.kalshi.com/trade-api/v2`
-- `MAX_MARKETS_PER_CYCLE`: maximum markets receiving AI analysis per cycle, default 3 (maximum 8)\n- `PAPER_STARTING_BANKROLL`: display/reference value, default 100
-- `PAPER_MAX_TRADE`: maximum simulated cost per position, default 2
-- `PAPER_MAX_EXPOSURE`: maximum aggregate open simulated cost, default 10
-- `PAPER_MIN_VOLUME_24H`: minimum reported 24-hour volume, default 100
-- `PAPER_MIN_EDGE`: minimum model-estimated edge, default 0.10
-
-Attach a persistent Railway volume at `/data`. Deploy the branch to a staging service first, validate market retrieval, agent output, and settlement behavior, then promote to production.
+## Limitations
+- More agents create more independent trials, not a guarantee of profit or better forecasts.
+- A seven-day sample may be too small to identify a superior strategy.
+- AI estimates are not calibrated until scored against resolved outcomes.
+- Paper fills use displayed asks and do not include actual queue position or exchange fees. P&L is gross, not net.
+- Empty, refused, malformed, or invalid model responses fail closed and cannot create positions.
+- No real-money trading or deposits are implemented or authorized.
 
 ## Endpoints
-- `/`: dashboard
+- `/`: live dashboard, auto-refreshes every 10 seconds
 - `/health`: health/status
-- `/api/status`: agent status, latest activity, paper positions and P&L
-
-## Important limitations
-This is a first working paper-trading implementation, not a proven profitable strategy. Model-generated probability estimates can be wrong, overconfident, or poorly calibrated. The system currently uses Kalshi market metadata and general model knowledge; it does not yet ingest independent news, specialist data feeds, or historical backtest datasets. Paper fills assume the displayed ask price and do not model actual queue position or full fee schedules. Do not infer profitability from a small sample.
+- `/api/status`: agent scorecards, paper ledger, and event log
