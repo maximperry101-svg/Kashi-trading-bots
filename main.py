@@ -297,6 +297,8 @@ async def worker():
    if (datetime.now(timezone.utc)-started).total_seconds()>=7*86400:
     running["state"]="completed"; running["current_task"]="Seven-day paper challenge complete"; return
   await run_cycle()
+  try: await run_research_director()
+  except Exception as e: log("research_director","worker_review_error",{"error":str(e)[:300]})
   await asyncio.sleep(INTERVAL)
 @asynccontextmanager
 async def lifespan(app):
@@ -321,10 +323,12 @@ def status():
  settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
  api_cost_actual=round(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0],6)
  challenge_row=c.execute("SELECT value FROM app_state WHERE key='challenge_started_at'").fetchone()
+ director_row=c.execute("SELECT created_at,report_date,model,report_json,estimated_cost_usd FROM research_reports ORDER BY id DESC LIMIT 1").fetchone()
  c.close()
  challenge_started_at=challenge_row["value"] if challenge_row else None
+ latest_director_report=({"created_at":director_row["created_at"],"report_date":director_row["report_date"],"model":director_row["model"],"estimated_cost_usd":director_row["estimated_cost_usd"],"report":json.loads(director_row["report_json"])} if director_row else None)
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
@@ -338,7 +342,7 @@ body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;backgr
 <h1>Four-Trader Paper Competition</h1>
 <p class="muted">Four isolated $100 virtual accounts · independent strategies · rule-based overseer · no real orders</p>
 <div class="grid" id="stats"></div>
-<h2>Trader scorecards</h2><div id="agents"></div>
+<h2>Research Director</h2><div id="director" class="card">Daily strategy review pending.</div>\n<h2>Trader scorecards</h2><div id="agents"></div>
 <h2>Paper trades</h2><div id="trades"></div>
 <h2>Recent agent activity</h2><div id="events"></div>
 <script>
@@ -352,6 +356,50 @@ async function refresh(){
    ['Realized gross P&L','$'+p.realized_gross_pnl],['Settled trades',p.settled_count],
    ['API spend estimate','$'+d.config.api_cost_actual_usd],['Last cycle',s.last_cycle||'Pending']
   ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
+  const dr=d.research_director.latest_report;
+  document.getElementById('director').innerHTML=dr?
+   '<h3>Daily review · '+dr.report_date+'</h3><p>'+dr.report.executive_summary+'</p><p><b>System health:</b> '+dr.report.system_health+'</p><p><b>Next experiment:</b> '+dr.report.recommended_next_experiment+'</p><h4>Opportunity hypotheses</h4>'+dr.report.opportunities.map(o=>'<p><b>'+o.name+'</b> · '+o.category+' · estimated first revenue: '+o.time_to_first_revenue_days+' days · startup: 
+   '<div class="card"><h3>'+a.agent+'</h3>'+
+   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
+   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
+   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
+   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
+  ).join('');
+  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
+   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
+   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
+   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
+  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
+  document.getElementById('events').innerHTML=d.events.map(e=>
+   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
+   JSON.stringify(e.detail,null,2)+'</pre></div>'
+  ).join('');
+ }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
+}
+refresh();setInterval(refresh,10000);
+</script></body></html>"""
++o.startup_cost_usd+'<br>'+o.thesis+'<br><span class="muted">Validation: '+o.validation_steps.join('; ')+'</span></p>').join('')+'<h4>Self-improvement proposals</h4><ul>'+dr.report.self_improvement_proposals.map(x=>'<li>'+x+'</li>').join('')+'</ul><p class="muted">Hypotheses only; live demand/pricing has not yet been verified. Estimated API cost: 
+   '<div class="card"><h3>'+a.agent+'</h3>'+
+   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
+   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
+   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
+   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
+  ).join('');
+  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
+   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
+   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
+   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
+  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
+  document.getElementById('events').innerHTML=d.events.map(e=>
+   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
+   JSON.stringify(e.detail,null,2)+'</pre></div>'
+  ).join('');
+ }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
+}
+refresh();setInterval(refresh,10000);
+</script></body></html>"""
++dr.estimated_cost_usd+'</p>' :
+   'Daily review has not run yet.';
   document.getElementById('agents').innerHTML=d.agents.map(a=>
    '<div class="card"><h3>'+a.agent+'</h3>'+
    '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
