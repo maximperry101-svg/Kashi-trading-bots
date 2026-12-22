@@ -28,6 +28,24 @@ class BountyBidCopyTests(unittest.TestCase):
         self.assertIn("posted verification criteria", note)
 
 
+    def test_small_business_list_with_qualifier_is_recognized(self):
+        task = {
+            "title": "Find 20 Riverside Small Businesses for AI Audits",
+            "description": "Find 20 small businesses and provide each name and public website or contact route.",
+            "verification": "Submit 20 distinct small businesses with a name and public website.",
+            "delivery_window_ms": 3 * 60 * 60 * 1000,
+        }
+        minutes, reason = bounty_ops._quick_task_estimate(task)
+        self.assertEqual(minutes, 40, reason)
+        self.assertTrue(bounty_ops._deadline_buffer_ok(task, minutes))
+
+    def test_deadline_must_allow_two_times_estimated_work(self):
+        self.assertFalse(bounty_ops._deadline_buffer_ok(
+            {"delivery_window_ms": 60 * 60 * 1000}, 40
+        ))
+        self.assertTrue(bounty_ops._deadline_buffer_ok({}, 40))
+
+
 class SupervisorSchemaTests(unittest.TestCase):
     def test_fresh_database_has_payout_columns(self):
         conn = ops_supervisor._db()
