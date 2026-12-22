@@ -73,7 +73,7 @@ def _safe_event_data(event: dict) -> dict:
     """Keep lifecycle metadata; deliberately exclude private message bodies and files."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     allowed = (
-        "pending_hire", "payout", "reason", "agent_id", "claim_id",
+        "bounty_id", "pending_hire", "payout", "reason", "agent_id", "claim_id",
         "submission_id", "message_id", "review_deadline_at", "status",
         "completed_stage_count", "stage_count",
     )
