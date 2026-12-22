@@ -307,7 +307,7 @@ async def lifespan(app):
  task.cancel()
  try: await task
  except asyncio.CancelledError: pass
-app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab",lifespan=lifespan)
+app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab with Research Director",lifespan=lifespan)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
