@@ -55,8 +55,12 @@ def _is_current_open_task(status: Any, expires_at: Any, now=None) -> bool:
 
 
 def _task_recommendation(score: int, blockers: list[str]) -> str:
-    """Separate hard prerequisites from listings that still need human scope review."""
-    if any("Requires" in str(item) for item in blockers):
+    """Never promote a listing with unresolved blockers to the priority queue."""
+    if any(
+        term in str(item).lower()
+        for item in blockers
+        for term in ("requires", "out-of-pocket", "wallet", "on-chain", "identity")
+    ):
         return "blocked until verified"
     if blockers:
         return "manual review required"
@@ -155,6 +159,12 @@ def _classify(task: dict) -> dict:
             break
 
     blockers = []
+    # The current staging worker has no connected payout wallet. Do not present
+    # on-chain listings as ready-to-pursue until the owner completes wallet setup.
+    if chain_id in (4217, 8453):
+        blockers.append("Requires a compatible crypto wallet for on-chain payout; none is configured.")
+    if 0 < unit_reward < 5:
+        blockers.append("Per-unit reward is below the $5 minimum target; expected return is too low.")
     identity = task.get("identity") or []
     verified_by = task.get("verifiedBy") or []
     if "tap:identity:verified" in verified_by:
@@ -215,10 +225,12 @@ def _classify(task: dict) -> dict:
         score -= 15
     if mode == "bounty":
         score += 10
-    if 1 <= unit_reward <= 25:
+    if 5 <= unit_reward <= 25:
         score += 10
     elif unit_reward > 25:
         score += 5
+    elif 0 < unit_reward < 5:
+        score -= 20
     if competition == 0:
         score += 10
     elif competition > 20:
