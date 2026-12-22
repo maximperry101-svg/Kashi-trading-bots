@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
 
 DB = os.getenv("DATABASE_PATH", "/data/agent.db")
 STATE_DIR = Path(os.getenv("BOUNTY_STATE_DIR", "/data/bounty"))
@@ -161,9 +162,8 @@ def api_supervisor_status():
             "authority": "read-only monitoring only; no spending, buyer contact, claims, work, or submissions"}
 
 
-@router.get("/ops", response_class=__import__("fastapi.responses", fromlist=["HTMLResponse"]).HTMLResponse)
+@router.get("/ops", response_class=HTMLResponse)
 def supervisor_dashboard():
-    from fastapi.responses import HTMLResponse
     return HTMLResponse("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>TaskOps Supervisor</title><style>body{font:15px system-ui;max-width:1000px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}
     pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px}</style></head>
