@@ -29,7 +29,7 @@ class BountyWorkPacketTests(unittest.TestCase):
         packet = bounty_ops._build_work_packet({
             "_id": "hired-1", "status": "claimed", "title": "Find 10 small businesses",
             "description": "Find 10 small businesses and provide each name and official website.",
-            "verification": "- 10 distinct small businesses\\n- Each has an official website URL",
+            "verification": "- 10 distinct small businesses\n- Each has an official website URL",
         })
         self.assertEqual(packet["status"], "ready_for_research")
         self.assertEqual(packet["task_type"], "public_name_website_list")
