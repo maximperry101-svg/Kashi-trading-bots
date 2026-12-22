@@ -379,6 +379,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 </style></head><body>
 <h1>AI Operations Dashboard</h1>
 <p><a href="/tasks" style="color:#80b7ff;font-weight:700">Open AI Task Operations → Live paid-task opportunities</a></p>
+<p><a href="/bounty" style="color:#80b7ff;font-weight:700">Open Bounty Worker</a> · <a href="/ops" style="color:#80b7ff;font-weight:700">Open Operations Supervisor</a></p>
 <h2>Legacy paper-trading experiment</h2>
 <p>Four virtual $100 accounts. Paper trading only. No real orders are submitted.</p>
 <h2>System status</h2><pre id="stats" class="card">Loading...</pre>
