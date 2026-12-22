@@ -17,7 +17,8 @@ MAX_TRADE=float(os.getenv("PAPER_MAX_TRADE","2"))
 MAX_OPEN_EXPOSURE=float(os.getenv("PAPER_MAX_EXPOSURE","10"))
 MIN_VOLUME=float(os.getenv("PAPER_MIN_VOLUME_24H","100"))
 MIN_EDGE=float(os.getenv("PAPER_MIN_EDGE","0.10"))
-client=AsyncOpenAI() if os.getenv("OPENAI_API_KEY") else None
+client=None
+OPENAI_KEY_CONFIGURED=False
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0}
 TEAM={
  "researcher_a":"Independent analyst. Estimate the probability that this market resolves YES. Use only the market title, rules, price and your general knowledge. Do not invent current facts or sources. If evidence is insufficient, return low confidence and say so.",
@@ -42,7 +43,11 @@ def num(x,default=0.0):
 def get_price(m,*keys):
  for k in keys:
   v=m.get(k)
-  if v is not None and v!="": return num(v)
+  if v is not None and v!="":
+   price=num(v)
+   # Legacy Kalshi quote fields are cents; *_dollars fields are dollars.
+   if not k.endswith("_dollars") and price>1: price/=100.0
+   return price
  return 0.0
 async def fetch_markets():
  # Kalshi uses cursor pagination. Read a bounded number of full pages and
@@ -101,7 +106,12 @@ async def settle_open_trades(markets):
    c.commit(); c.close()
    log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
 async def run_cycle():
+ global client, OPENAI_KEY_CONFIGURED
  running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"
+ # Refresh the secret at cycle start instead of relying only on import-time state.
+ api_key=os.getenv("OPENAI_API_KEY","").strip()
+ OPENAI_KEY_CONFIGURED=bool(api_key)
+ client=AsyncOpenAI(api_key=api_key) if api_key else None
  try:
   markets=await fetch_markets()
   running["markets_seen"]=len(markets)
@@ -116,18 +126,35 @@ async def run_cycle():
    running["state"]="blocked"; running["current_task"]="Market feed is live; set OPENAI_API_KEY for agent analysis"
    log("system","markets_fetched_no_ai",{"markets":len(markets)}); return
   candidates=[]
+  filter_counts={"status_open":0,"not_expired":0,"not_multivariate":0,"volume_ok":0,"usable_quotes":0}
+  current_time=datetime.now(timezone.utc)
   for m in markets:
    if str(m.get("status","")).lower() not in ("open","active"): continue
+   filter_counts["status_open"]+=1
+   close_text=m.get("close_time") or m.get("expiration_time")
+   if close_text:
+    try:
+     close_dt=datetime.fromisoformat(str(close_text).replace("Z","+00:00"))
+     if close_dt.tzinfo is None: close_dt=close_dt.replace(tzinfo=timezone.utc)
+     if close_dt<=current_time: continue
+    except (TypeError,ValueError):
+     continue
+   filter_counts["not_expired"]+=1
+   # Multivariate combo markets often have no independent executable quote.
+   if m.get("mve_collection_ticker"): continue
+   filter_counts["not_multivariate"]+=1
    volume=num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))
+   if volume<MIN_VOLUME: continue
+   filter_counts["volume_ok"]+=1
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
-   yes_bid=get_price(m,"yes_bid_dollars","yes_bid")
    no_ask=get_price(m,"no_ask_dollars","no_ask")
-   if volume<MIN_VOLUME or not (0<yes_ask<1) or not (0<no_ask<1): continue
-   # Exclude markets without a usable two-sided quote.
-   if yes_bid<=0: continue
+   if not (0<yes_ask<1) or not (0<no_ask<1): continue
+   # A positive best bid is not required when both asks are usable.
+   filter_counts["usable_quotes"]+=1
    candidates.append(m)
-  # Limit LLM spend while scanning; prioritize liquid markets.
-  candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),0),reverse=True)[:8]
+  log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True})
+  # Limit LLM spend while scanning; prioritize markets with the most recent volume.
+  candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),reverse=True)[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
   for idx,m in enumerate(candidates):
    running["current_task"]=f"Analyzing {idx+1}/{len(candidates)}: {m.get('ticker')}"
@@ -193,7 +220,7 @@ def status():
  exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
  settled=c.execute("SELECT COUNT(*),COALESCE(SUM(pnl),0) FROM paper_trades WHERE status='settled'").fetchone()
  c.close()
- return {"status":running,"config":{"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"minimum_edge":MIN_EDGE,"minimum_24h_volume":MIN_VOLUME},"team":TEAM,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_pnl":round(settled[1],2),"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"config":{"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"minimum_edge":MIN_EDGE,"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED},"team":TEAM,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_pnl":round(settled[1],2),"trades":[dict(t) for t in trades]},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kalshi Paper Lab</title><style>body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.card{background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px;margin:10px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.good{color:#76d7a5}</style></head><body><h1>Kalshi Multi-Agent Paper Trading Lab</h1><p class="muted">Public market data · independent AI estimates · simulated trades only · no real orders</p><div class="grid" id="stats"></div><h2>Paper trades</h2><div id="trades"></div><h2>Agent activity</h2><div id="events"></div><script>async function refresh(){try{let d=await(await fetch('/api/status')).json(),s=d.status,p=d.paper;document.getElementById('stats').innerHTML=[['State',s.state],['Cycle',s.cycle],['Markets fetched',s.markets_seen],['Paper positions',p.trades.filter(t=>t.status==='open').length],['Open exposure','$'+p.open_exposure],['Realized P&L','$'+p.realized_pnl],['Settled trades',p.settled_count],['Last cycle',s.last_cycle||'Not completed']].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>'<div class="card"><b>'+t.ticker+' · '+t.side.toUpperCase()+'</b><p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+' · '+t.status+(t.status==='settled'?' · P&L $'+t.pnl:'')+'</p></div>').join(''):'<p class="muted">No simulated trades yet. The system will only trade when its filters pass.</p>';document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2)+'</pre></div>').join('')}catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e}}refresh();setInterval(refresh,10000)</script></body></html>"""
