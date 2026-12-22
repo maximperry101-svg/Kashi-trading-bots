@@ -12,6 +12,63 @@ import ops_supervisor
 import bounty_ops
 
 
+class BountyWorkPacketTests(unittest.TestCase):
+    def test_packet_is_not_created_before_actual_hire(self):
+        self.assertIsNone(bounty_ops._build_work_packet({
+            "_id": "open-1", "status": "open", "title": "Find 10 businesses",
+            "description": "Find 10 small businesses and provide official websites.",
+            "verification": "10 businesses with name and website.",
+        }))
+        self.assertIsNone(bounty_ops._build_work_packet({
+            "_id": "pending-1", "status": "open", "pending_hire": True,
+            "title": "Find 10 businesses", "description": "Find 10 small businesses and provide official websites.",
+            "verification": "10 businesses with name and website.",
+        }))
+
+    def test_verification_list_is_normalized_into_checklist_items(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "hired-list", "status": "claimed", "title": "Find 10 small businesses",
+            "description": "Find 10 small businesses and provide official websites.",
+            "verification": ["10 distinct small businesses", "Each has an official website URL"],
+        })
+        self.assertEqual(len(packet["acceptance_checklist"]), 2)
+
+
+    def test_hired_business_list_packet_contains_acceptance_and_evidence_rules(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "hired-1", "status": "claimed", "title": "Find 10 small businesses",
+            "description": "Find 10 small businesses and provide each name and official website.",
+            "verification": "- 10 distinct small businesses\n- Each has an official website URL",
+        })
+        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(packet["task_type"], "public_name_website_list")
+        self.assertEqual(packet["estimated_minutes"], 20)
+        self.assertEqual(len(packet["acceptance_checklist"]), 2)
+        self.assertIn("public source URL", packet["evidence_policy"])
+        self.assertEqual(packet["deliverable_status"], "not_created")
+        self.assertFalse(packet["submission_enabled"])
+        self.assertFalse(packet["external_contact_allowed"])
+
+    def test_hired_email_packet_is_draft_only(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "email-1", "status": "claimed", "title": "Draft one email",
+            "description": "Write one concise outreach email.",
+            "verification": "One concise email draft, not sent.",
+        })
+        self.assertEqual(packet["task_type"], "single_email_draft")
+        self.assertIn("do not send", packet["evidence_policy"].lower())
+
+    def test_unsupported_hired_scope_is_held_for_manual_review(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "complex-1", "status": "claimed", "title": "Build an app",
+            "description": "Build a website and deploy it.",
+            "verification": "Working deployed app.",
+        })
+        self.assertEqual(packet["status"], "manual_scope_review")
+        self.assertEqual(packet["task_type"], "manual_scope_review")
+        self.assertFalse(packet["submission_enabled"])
+
+
 class BountyBidCopyTests(unittest.TestCase):
     def test_bid_copy_does_not_promise_an_unverified_24_hour_deadline(self):
         note = bounty_ops._bid_note({
