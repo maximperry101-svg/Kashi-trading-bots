@@ -58,3 +58,16 @@ def test_application_has_no_live_order_submission_code():
     source = Path(main.__file__).read_text()
     forbidden = ("create_order(", "place_order(", "/portfolio/orders")
     assert not any(token in source for token in forbidden)
+
+
+def test_openai_api_is_disabled_by_default(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "present-but-not-used")
+    monkeypatch.delenv("OPENAI_API_ENABLED", raising=False)
+    assert main.openai_api_enabled() is False
+
+
+def test_openai_api_requires_explicit_opt_in(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_ENABLED", "true")
+    assert main.openai_api_enabled() is True
+    monkeypatch.setenv("OPENAI_API_ENABLED", "false")
+    assert main.openai_api_enabled() is False
