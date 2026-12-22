@@ -337,7 +337,7 @@ MIN_TARGET_HOURLY_CENTS = 1500
 
 
 def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
-    """Fail-closed classifier: only tiny, clearly bounded text/list tasks qualify."""
+    """Fail-closed classifier for bounded public-source tasks that fit the authorized 30-minute ceiling."""
     title = str(b.get("title") or "")
     desc = str(b.get("description") or "")
     verify = str(b.get("verification") or "")
@@ -346,13 +346,15 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
         return None, "Missing scope or verification criteria."
     excluded = (
         "video", "reel", "instagram", "tiktok", "youtube", "publish", "posting",
-        "account", "login", "log in", "password", "credentials", "software", "website",
+        "account", "login", "log in", "password", "credentials", "software", "website build",
         "web app", "build an app", "build a website", "code", "api", "deploy",
         "investor", "institutional", "fundraising", "decision-maker", "decision maker",
+        "hiring manager", "job posting", "careers page", "currently hiring",
         "verified email", "email verification", "direct email", "confidential",
         "attached", "attachment", "pdf", "phone call", "cold call", "purchase",
         "buy a", "subscription", "credit card", "payment required", "physical",
-        "medical", "legal advice", "financial advice", "500 ", "1000 ", "1500 ",
+        "medical", "legal advice", "financial advice", "revenue estimate",
+        "500 ", "1000 ", "1500 ",
     )
     if any(term in text for term in excluded):
         return None, "Specialist, high-volume, account-access, or externally dependent work."
@@ -360,17 +362,25 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     if any(term in text for term in ("one concise outreach email", "draft one email", "write one email")):
         if len(desc) <= 1800 and len(verify) <= 1200:
             return 10, "One short email with explicit acceptance criteria."
-    # Small list tasks must request only public organization/brand names and websites.
+    # Public-name-and-website lists only; no personal contact data or complex enrichment.
     asks_simple_list = any(term in text for term in ("list of", "find ", "identify "))
     fields_simple = (
         ("website" in text or "websites" in text)
-        and not any(term in text for term in ("email", "phone", "address", "profile", "decision-maker", "contact person"))
+        and not any(term in text for term in (
+            "email", "phone", "address", "profile", "decision-maker", "decision maker",
+            "contact person", "linkedin", "personal contact", "direct contact",
+        ))
     )
     import re
-    counts = [int(x) for x in re.findall(r"\b(\d{1,2})\s+(?:distinct\s+)?(?:brands?|businesses|companies|organizations|entries|items)\b", text)]
+    counts = [int(x) for x in re.findall(
+        r"\\b(\\d{1,2})\\s+(?:distinct\\s+)?(?:brands?|businesses|companies|organizations|entries|items)\\b",
+        text,
+    )]
     count = max(counts) if counts else None
-    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 5:
-        return 15, f"Small public-name-and-website list capped at {count} entries."
+    if asks_simple_list and fields_simple and count is not None and 1 <= count <= 15:
+        minutes = max(10, count * 2)
+        if len(desc) <= 2200 and len(verify) <= 1800:
+            return minutes, f"Public-name-and-website list capped at {count} entries; estimated {minutes} minutes."
     return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
 
 
