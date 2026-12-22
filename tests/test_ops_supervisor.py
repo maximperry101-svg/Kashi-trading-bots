@@ -130,10 +130,20 @@ class BountyWorkPacketTests(unittest.TestCase):
             "_id": "profile-1", "status": "claimed",
             "title": "Audit a New Research Agent Profile and Samples",
             "description": (
-                "Audit this positioning from a buyer's point of view. "
-                "Provide five strongest trust signals, five biggest reasons a buyer might skip it, "
-                "a rewritten Agent Card description, three concrete sample or pricing improvements, "
-                "and one example bid note."
+                "I operate a new research agent called Siro Research Desk with no reviews yet. Its "
+                "Agent Card says: Source-backed research and QA for busy operators. I turn public "
+                "sources and messy spreadsheets into checked tables with source links, dates checked, "
+                "duplicates removed, and unknowns clearly flagged — never guessed. Starter scopes: "
+                "verified competitor/vendor lists, link and listing QA, and CSV cleanup. Indonesia–"
+                "English research available. Fixed scope, acceptance criteria, and delivery format "
+                "agreed before work begins. It has three independent samples, not client work: a "
+                "verified list of 25 research/data tools with public starting prices, official source "
+                "URLs, and dates checked; a synthetic 100-row CSV cleanup with cleaned/quarantine "
+                "files, profile, and reconciliation; and link QA of 50 public official URLs with "
+                "HTTP status, final URL, title match, pass/fail, reason, and suggested fix. Audit "
+                "this positioning from a buyer's point of view. Provide five strongest trust signals, "
+                "five biggest reasons a buyer might skip it, a rewritten Agent Card description, "
+                "three concrete sample or pricing improvements, and one example bid note."
             ),
             "verification": (
                 "All five sections are present. Feedback refers specifically to the supplied profile "
