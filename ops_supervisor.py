@@ -45,6 +45,14 @@ def _is_new_hire_transition(old_status: str, new_status: str) -> bool:
     return new_status in HIRE_STATUSES and old_status not in HIRE_STATUSES
 
 
+def _event_counts(conn) -> dict[str, int]:
+    """Read durable lifecycle counters from the event log, not process memory."""
+    rows = conn.execute(
+        "SELECT event,COUNT(*) AS total FROM ops_supervisor_events GROUP BY event"
+    ).fetchall()
+    return {str(row["event"]): int(row["total"] or 0) for row in rows}
+
+
 def _db():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     conn = sqlite3.connect(DB, timeout=30)
@@ -259,6 +267,7 @@ async def supervisor_check() -> dict:
             recent = conn.execute("""SELECT created_at,event,bounty_id,title,
                 old_status,new_status FROM ops_supervisor_events
                 ORDER BY id DESC LIMIT 25""").fetchall()
+            event_counts = _event_counts(conn)
             conn.close()
 
         status_counts: dict[str, int] = {}
@@ -280,11 +289,11 @@ async def supervisor_check() -> dict:
             "claimed_count": status_counts.get("claimed", 0),
             "submitted_count": status_counts.get("submitted", 0) + status_counts.get("reviewing", 0),
             "completed_count": status_counts.get("completed", 0),
-            "new_hires_detected": int(state["new_hires_detected"]) + new_hires,
-            "pending_hires_detected": int(state.get("pending_hires_detected", 0)) + pending_hires,
+            "new_hires_detected": event_counts.get("new_hire_detected", 0),
+            "pending_hires_detected": event_counts.get("pending_hire_detected", 0),
             "pending_hire_count": pending_hire_count,
-            "status_changes_detected": int(state["status_changes_detected"]) + changes,
-            "payout_status_changes_detected": int(state.get("payout_status_changes_detected", 0)) + payout_changes,
+            "status_changes_detected": event_counts.get("status_changed", 0),
+            "payout_status_changes_detected": event_counts.get("payout_status_changed", 0),
             "status_counts": status_counts,
             "payouts_held_cents": payout_totals["held"],
             "payouts_pending_cents": payout_totals["pending"],
