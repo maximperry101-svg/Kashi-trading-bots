@@ -110,22 +110,18 @@ def pwa_icon():
 @router.get("/sw.js")
 def pwa_service_worker():
     script = """
-const CACHE='ai-hq-shell-v5';
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg'])).then(()=>self.skipWaiting())));
-self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('ai-hq-shell-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
-self.addEventListener('fetch',event=>{
- const request=event.request,url=new URL(request.url);
- if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
- if(url.pathname==='/office'){event.respondWith(fetch(request).then(response=>{if(response.ok){const copy=response.clone();caches.open(CACHE).then(cache=>cache.put(request,copy));}return response;}).catch(()=>caches.match('/office')));}
-});
+// Online-first shell: never intercept navigation or API requests.
+self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('ai-hq-shell-')).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 """
     return HTMLResponse(content=script, media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
+@router.get("/hq", response_class=HTMLResponse)
 @router.get("/office", response_class=HTMLResponse)
 def ai_headquarters():
-    return r"""<!doctype html>
+    return HTMLResponse(r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080c1b"><meta name="description" content="AI operations command center"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/app-icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/app-icon.svg">
-<title>AI Headquarters · Command Center v5</title>
+<title>AI Headquarters · Command Center v5.1</title>
 <style>
 :root{color-scheme:dark;--bg:#080c1b;--panel:#111a32;--line:#34466c;--text:#f5f4ff;--muted:#a8b2ce;--cyan:#4ce7f3;--pink:#ff4fc8;--gold:#ffd37d;--green:#78efb3;--red:#ff849e}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#27204d 0,#0a1023 52%,#080c1b 100%);color:var(--text);font:14px system-ui,-apple-system,Segoe UI,sans-serif}
@@ -197,8 +193,8 @@ header h1{font-size:clamp(18px,4.5vw,28px);letter-spacing:.025em}.top-actions{ga
 @media(max-width:850px){.org-branches.floor{grid-template-columns:1fr;border-top:0;border-left:1px solid #7186ac;padding-left:14px;gap:8px}.department{margin-top:0}.department:before{width:15px;height:1px;top:24px;left:-15px}.org-root{padding:12px}.org-exec{max-width:none}.org-branches .desk{min-height:86px}.org-branches .employee{min-height:64px}}
 @media(max-width:480px){.command-desk{padding:12px}.command-top h2{font-size:19px}.cmd-row{flex-direction:column}.cmd-row button{min-height:44px}.top-actions button{flex-basis:27%}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V5</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="commandJump">Commands</button><button id="botJump">Bot Studio</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
-<main class="wrap"><nav class="quicknav" aria-label="Workspaces"><a href="/bots" style="border-color:#4ce7f3;background:#15313b;color:#b5faff">Bot Studio</a><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="#commandDesk">Command desk</a></nav>
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V5.1</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="commandJump">Commands</button><button id="botJump">Bot Studio</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
+<main class="wrap"><noscript><p class="owner-alert">JavaScript is unavailable. Open this app in Chrome to use live controls.</p></noscript><nav class="quicknav" aria-label="Workspaces"><a href="/bots" style="border-color:#4ce7f3;background:#15313b;color:#b5faff">Bot Studio</a><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="#commandDesk">Command desk</a></nav>
 <section class="command-desk" id="commandDesk" aria-label="Executive command desk"><div class="command-top"><div><div class="eyebrow">Executive authority</div><h2>Command desk</h2></div><span class="badge" id="cmdLock">Owner sign-in required</span></div><p class="muted">Issue real, supported operating commands. No paid AI calls, shell access or unrestricted external actions.</p><form id="commandForm"><label for="commandInput" class="sr-only">Enter an operating command</label><div class="cmd-row"><input id="commandInput" required maxlength="180" placeholder="e.g. status, revenue, pause Morgan"><button class="primary" id="commandSend" type="submit">Execute</button></div></form><div class="cmd-chips"><button type="button" data-command="status">Status</button><button type="button" data-command="revenue">Revenue</button><button type="button" data-command="list bots">My bots</button><button type="button" data-command="help">Commands</button></div><div id="commandResult" class="command-result" role="status" aria-live="polite">Ready. Sign in with your owner password to execute commands.</div><button type="button" id="cmdLogin" hidden>Unlock owner controls</button><details><summary>Recent command history</summary><div id="commandHistory" class="muted">Sign in to view.</div></details></section><section class="console open" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
 <div class="stats">
@@ -226,8 +222,8 @@ header h1{font-size:clamp(18px,4.5vw,28px);letter-spacing:.025em}.top-actions{ga
 </section>
 <section class="office org-office" aria-label="Corporate organization chart">
 <div class="sun"></div><div class="skyline"></div><div class="palms"><div class="palm left"></div><div class="palm right"></div></div>
-<div class="officebar"><strong style="letter-spacing:.15em">COMPANY STRUCTURE</strong><span class="badge" id="connection">Connecting to Railway…</span></div>
-<div class="org-root"><div class="org-exec"><div class="eyebrow">Level 01 · Owner</div><h2>Executive control</h2><p>Strategy · approvals · operating limits</p><button id="orgOwner" type="button">Owner controls</button></div><div class="org-stem"></div><div class="org-caption">Reporting structure · functional grouping, not automated delegation</div><div class="floor org-branches" id="floor"><p class="muted">Connecting department status…</p></div></div>
+<div class="officebar"><strong style="letter-spacing:.15em">COMPANY STRUCTURE</strong><span class="badge" id="connection">Checking live status…</span></div>
+<div class="org-root"><div class="org-exec"><div class="eyebrow">Level 01 · Owner</div><h2>Executive control</h2><p>Strategy · approvals · operating limits</p><button id="orgOwner" type="button">Owner controls</button></div><div class="org-stem"></div><div class="org-caption">Reporting structure · functional grouping, not automated delegation</div><div class="floor org-branches" id="floor"><section class="department"><div class="dept-kicker">Research and bids</div><h3>Revenue &amp; business development</h3><p class="muted">Morgan · Jordan — awaiting live status</p><a href="/bounty">Bounty dashboard</a></section><section class="department"><div class="dept-kicker">Assignments and payouts</div><h3>Operations &amp; finance</h3><p class="muted">Taylor — awaiting live status</p><a href="/bots">Bot Studio</a></section><section class="department"><div class="dept-kicker">Simulated only</div><h3>Research lab</h3><p class="muted">Avery · Blake · Cameron · Devon — awaiting live status</p></section></div></div>
 </section>
 <div class="lower">
 <section class="panel"><h3>Live activity feed</h3><div class="feed" id="feed"><span class="muted">Loading real system events…</span></div></section>
@@ -266,7 +262,7 @@ const groups=[{name:'Revenue & business development',label:'Research and bids',i
 $('floor').innerHTML=groups.map(g=>'<section class="department"><div class="dept-kicker">'+esc(g.label)+'</div><h3>'+esc(g.name)+'</h3>'+roster.filter(x=>g.ids.includes(x.id)).map(card).join('')+(g.studio?'<a class="org-bots" href="/bots">Custom monitoring bots → Bot Studio</a>':'')+'</section>').join('');
 document.querySelectorAll('.employee[data-id]').forEach(el=>{const open=()=>show(roster.find(a=>a.id===el.dataset.id));el.addEventListener('click',open);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}})});
 }
-async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(url+' '+r.status);return r.json()}
+async function get(url){const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8000);try{const r=await fetch(url,{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error(url+' '+r.status);return await r.json()}finally{clearTimeout(timeout)}}
 async function refresh(){if(refreshBusy)return;refreshBusy=true;try{
 const results=await Promise.allSettled([get('/api/status'),get('/api/bounty/status'),get('/api/taskops/status'),get('/api/ops/supervisor')]);
 const status=results[0].status==='fulfilled'?results[0].value:{};
@@ -277,9 +273,9 @@ const bountyAgent=bounty.agent||bounty||{},taskState=task.status||task,sup=super
 const runtime=status.status||{},controls=status.controls||{};
 const traderAgents=(status.agents||[]).map((a,i)=>{const cfg=controls[a.agent]||{};const state=!cfg.enabled?'Disabled by owner':runtime.state==='paused'?'Paused · '+(status.runtime?.api_rate_limit_until?'API cooldown':'safety guard'):runtime.state==='working'?'Working · '+(runtime.current_task||'analysis'):runtime.state==='idle'?'Idle · scheduled':runtime.state||a.status||'unknown';return {id:a.agent,name:['Avery','Blake','Cameron','Devon'][i]||a.agent,role:'Paper Trading · '+String(a.agent||'').replace('trader_',''),desk:'MARKET ANALYSIS',shirt:['#397eac','#9a6cbd','#4f9d82','#b17b47'][i],active:!!cfg.enabled&&!!cfg.analysis&&runtime.state==='working',state,summary:(a.settled_trades||0)+' settled · '+(a.wins||0)+' wins / '+(a.losses||0)+' losses',data:{agent:a,runtime,config:status.config,permissions:cfg}};});
 roster=[
-{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:!!controls['market-scout']?.enabled&&!!controls['market-scout']?.research&&['online','scanning'].includes(taskState.state),state:!controls['market-scout']?.enabled?'Disabled by owner':taskState.state||'unknown',summary:(task.tasks||[]).length+' saved opportunities',data:task},
-{id:'bounty-bidder',name:'Jordan',role:'Bounty Bidder',desk:'BID DESK',shirt:'#b47b51',active:!!controls['bounty-bidder']?.enabled&&!!controls['bounty-bidder']?.research&&bountyAgent.state==='online',state:!controls['bounty-bidder']?.enabled?'Disabled by owner':bountyAgent.state||'unknown',summary:(bountyAgent.bids_placed||0)+' bids placed',data:bounty},
-{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:!!controls.supervisor?.enabled&&!!controls.supervisor?.research&&['online','monitoring'].includes(sup.state),state:!controls.supervisor?.enabled?'Disabled by owner':sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
+{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:!!controls['market-scout']?.enabled&&!!controls['market-scout']?.research&&['online','scanning'].includes(taskState.state),state:controls['market-scout']?.enabled===false?'Disabled by owner':taskState.state||'Status unavailable',summary:(task.tasks||[]).length+' saved opportunities',data:task},
+{id:'bounty-bidder',name:'Jordan',role:'Bounty Bidder',desk:'BID DESK',shirt:'#b47b51',active:!!controls['bounty-bidder']?.enabled&&!!controls['bounty-bidder']?.research&&bountyAgent.state==='online',state:controls['bounty-bidder']?.enabled===false?'Disabled by owner':bountyAgent.state||'Status unavailable',summary:(bountyAgent.bids_placed||0)+' bids placed',data:bounty},
+{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:!!controls.supervisor?.enabled&&!!controls.supervisor?.research&&['online','monitoring'].includes(sup.state),state:controls.supervisor?.enabled===false?'Disabled by owner':sup.state||'Status unavailable',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
 ...traderAgents
 ];
 const paid=sup.payouts_succeeded_cents==null?null:Number(sup.payouts_succeeded_cents)/100;
@@ -312,7 +308,7 @@ const signature=JSON.stringify(roster.map(a=>[a.id,a.state,a.active,a.summary]))
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
 }catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}finally{refreshBusy=false}}
 function ownerHeaders(){return ownerToken?{'Authorization':'Bearer '+ownerToken}:{}}
-function clearOwner(message){$('cmdLock').textContent='Owner sign-in required';$('commandHistory').textContent='Sign in to view.';$('cmdLogin').hidden=false;ownerToken='';try{localStorage.removeItem('ai_hq_owner_token')}catch(e){}$('ownerLogin').hidden=false;$('ownerControls').hidden=true;$('ownerLogout').hidden=true;$('ownerSession').textContent=message||'Owner session locked.';$('ownerAuthStatus').textContent=message||'Sign in to manage permissions.';}
+function clearOwner(message){$('commandResult').textContent='Owner sign-in required. Enter a supported command after unlocking.';$('cmdLock').textContent='Owner sign-in required';$('commandHistory').textContent='Sign in to view.';$('cmdLogin').hidden=false;ownerToken='';try{localStorage.removeItem('ai_hq_owner_token')}catch(e){}$('ownerLogin').hidden=false;$('ownerControls').hidden=true;$('ownerLogout').hidden=true;$('ownerSession').textContent=message||'Owner session locked.';$('ownerAuthStatus').textContent=message||'Sign in to manage permissions.';}
 function jumpOwner(){document.activeElement?.blur();$('detail').classList.remove('open');$('console').classList.add('open');$('consoleBtn').setAttribute('aria-expanded','true');$('consoleBtn').textContent='Overview ▴';$('ownerPanel').scrollIntoView({block:'start'});}
 $('ownerJump').onclick=jumpOwner;$('orgOwner').onclick=jumpOwner;$('cmdLogin').onclick=jumpOwner;$('commandJump').onclick=()=>$('commandDesk').scrollIntoView({block:'start'});$('botJump').onclick=()=>{location.href='/bots'};$('chatSignin').onclick=jumpOwner;$('ownerLogout').onclick=()=>clearOwner('Signed out.');document.addEventListener('keydown',e=>{if(e.key==='Escape')$('detail').classList.remove('open')});
 function renderOwnerControls(data){
@@ -324,7 +320,7 @@ function renderOwnerControls(data){
 }
 async function loadOwnerSettings(){
  if(!ownerToken){clearOwner('Locked · sign in with your owner password.');return;}
- try{const r=await fetch('/api/owner/settings',{headers:ownerHeaders(),cache:'no-store'});if(!r.ok)throw new Error((await r.json()).detail||'Owner session expired');renderOwnerControls(await r.json());$('ownerAuthStatus').textContent='Owner controls unlocked. Session expires after 12 hours.';}
+ try{const r=await fetch('/api/owner/settings',{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw new Error((await r.json()).detail||'Owner session expired');renderOwnerControls(await r.json());$('ownerAuthStatus').textContent='Owner controls unlocked. Session expires after 12 hours.';}
  catch(e){clearOwner(e.message);}
 }
 async function saveOwnerSetting(e){
@@ -358,11 +354,11 @@ commandBusy=true;$('commandSend').disabled=true;$('commandResult').textContent='
 try{const r=await fetch('/api/office/commands',{method:'POST',headers:{...ownerHeaders(),'Content-Type':'application/json'},body:JSON.stringify({command:value,confirm_change:mutation})});const d=await r.json();if(r.status===401)clearOwner('Session expired. Sign in again.');if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed ('+r.status+')');$('commandResult').textContent=d.message;$('commandInput').value='';await loadCommandHistory();if(mutation){await loadOwnerSettings();await refresh()}}catch(err){$('commandResult').textContent=err.message+' Your command has been kept.'}finally{commandBusy=false;$('commandSend').disabled=false}});
 document.querySelectorAll('[data-command]').forEach(b=>b.addEventListener('click',()=>{$('commandInput').value=b.dataset.command;$('commandForm').requestSubmit()}));
 $('chatform').addEventListener('submit',sendMessage);refresh();loadOwnerSettings();setInterval(refresh,10000);
-if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).then(reg=>reg.update()).catch(()=>{}));}
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'}).then(reg=>reg.update()).catch(()=>{});}
 let installPrompt=null;const installButton=document.getElementById('installApp');
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;installButton.hidden=false;});
 installButton.addEventListener('click',async()=>{if(!installPrompt){installButton.textContent='Use browser menu → Install app';return;}installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;installButton.hidden=true;});
-window.addEventListener('appinstalled',()=>{installButton.hidden=true;});</script></body></html>"""
+window.addEventListener('appinstalled',()=>{installButton.hidden=true;});</script></body></html>""", headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
 
 # Bot Studio: owner-configured, zero-API-cost local snapshot monitors.
 # Each bot has a persistent schedule, bounded matching rules and a result.
