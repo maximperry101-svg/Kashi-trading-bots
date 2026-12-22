@@ -237,7 +237,7 @@ async def supervisor_check() -> dict:
                          payout_currency, claim_id, bounty_id))
 
             conn.commit()
-            rows = conn.execute("""SELECT status,payout_status,
+            rows = conn.execute("""SELECT status,payout_status,payload_json,
                 COALESCE(payout_amount_cents,payout_cents,0) AS amount
                 FROM ops_bounty_lifecycle""").fetchall()
             recent = conn.execute("""SELECT created_at,event,bounty_id,title,
@@ -246,9 +246,15 @@ async def supervisor_check() -> dict:
             conn.close()
 
         status_counts: dict[str, int] = {}
+        pending_hire_count = 0
         payout_totals = {"held": 0, "pending": 0, "succeeded": 0, "canceled": 0}
         for row in rows:
             status_counts[str(row["status"])] = status_counts.get(str(row["status"]), 0) + 1
+            try:
+                if bool(json.loads(row["payload_json"] or "{}").get("pending_hire")):
+                    pending_hire_count += 1
+            except (TypeError, ValueError):
+                pass
             payout_state = str(row["payout_status"] or "unknown")
             if payout_state in payout_totals:
                 payout_totals[payout_state] += int(row["amount"] or 0)
@@ -260,7 +266,7 @@ async def supervisor_check() -> dict:
             "completed_count": status_counts.get("completed", 0),
             "new_hires_detected": int(state["new_hires_detected"]) + new_hires,
             "pending_hires_detected": int(state.get("pending_hires_detected", 0)) + pending_hires,
-            "pending_hire_count": status_counts.get("open_pending_hire", 0),
+            "pending_hire_count": pending_hire_count,
             "status_changes_detected": int(state["status_changes_detected"]) + changes,
             "payout_status_changes_detected": int(state.get("payout_status_changes_detected", 0)) + payout_changes,
             "status_counts": status_counts,
