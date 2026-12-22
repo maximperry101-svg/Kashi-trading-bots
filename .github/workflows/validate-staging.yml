@@ -16,6 +16,8 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Prepare supervisor test module
+        run: cp tests/test_ops_supervisor.py ./test_ops_supervisor.py
       - name: Compile application modules
         run: python -m py_compile main.py task_ops.py bounty_ops.py ops_supervisor.py office.py control_plane.py test_ops_supervisor.py
       - name: Run supervisor tests
