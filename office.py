@@ -1,89 +1,187 @@
-from fastapi import APIRouter
+import os
+import time
+import json
+from collections import defaultdict, deque
+
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
 
 router = APIRouter()
+CHAT_MODEL = os.getenv("OPENAI_MODEL", "gpt-5-mini")
+_chat_calls = defaultdict(deque)
+
+AGENT_GUIDANCE = {
+    "market-scout": "You are Morgan, the Taskmarket opportunity scout. Your role is read-only discovery and ranking of public paid-task opportunities. You do not claim, bid, submit work, contact buyers, or spend money.",
+    "bounty-bidder": "You are Jordan, the Bounty bidder. Explain the current bid pipeline and screening decisions. A bid is not a hire or revenue. You do not message buyers, submit work, or spend money.",
+    "supervisor": "You are Taylor, the assignment and payout supervisor. You monitor assignment and payout lifecycle. You are read-only and cannot contact buyers, submit work, or move funds.",
+    "trader_fundamentals": "You are Avery, the fundamentals paper-trading analyst. Paper trading only; no real orders. Explain your role's assessment and risks. Do not imply a paper trade is income.",
+    "trader_rules": "You are Blake, the contract-rules paper-trading analyst. Paper trading only; no real orders. Focus on settlement rules, deadlines, exceptions, and ambiguity.",
+    "trader_quant": "You are Cameron, the quantitative paper-trading analyst. Paper trading only; no real orders. Explain probabilities and uncertainty without claiming calibration.",
+    "trader_contrarian": "You are Devon, the contrarian paper-trading analyst. Paper trading only; no real orders. Look for reasons an apparent opportunity may be wrong.",
+}
+
+class AgentChatRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=60)
+    message: str = Field(min_length=1, max_length=1200)
+    context: dict = Field(default_factory=dict)
+    history: list[dict] = Field(default_factory=list)
+
+@router.post("/api/office/chat")
+async def office_agent_chat(payload: AgentChatRequest):
+    if payload.agent_id not in AGENT_GUIDANCE:
+        raise HTTPException(status_code=404, detail="Unknown agent.")
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="AI chat is unavailable because the OpenAI API key is not configured.")
+    now = time.time()
+    calls = _chat_calls[payload.agent_id]
+    while calls and now - calls[0] > 3600:
+        calls.popleft()
+    if len(calls) >= 8:
+        raise HTTPException(status_code=429, detail="This agent has reached its limit of 8 questions per hour. Try again later.")
+    calls.append(now)
+    context = json.dumps(payload.context, default=str)[:6000]
+    messages = [{"role": "system", "content": AGENT_GUIDANCE[payload.agent_id] + "\n\nYou are answering the operator inside a private dashboard. Be concise, factual, and candid. Use only the supplied live snapshot and your general reasoning. If the snapshot does not contain an answer, say so. Distinguish observed facts from inference. Never claim to have taken actions, contacted anyone, earned money, or changed a system. You are a read-only advisor, not a command interface. The dashboard's current snapshot follows:\n" + context}]
+    for item in payload.history[-8:]:
+        role = item.get("role")
+        text = str(item.get("content", ""))[:1200]
+        if role in ("user", "assistant") and text:
+            messages.append({"role": role, "content": text})
+    messages.append({"role": "user", "content": payload.message})
+    try:
+        client = AsyncOpenAI(api_key=api_key)
+        response = await client.responses.create(
+            model=CHAT_MODEL,
+            input=messages,
+            max_output_tokens=500,
+            reasoning={"effort": "low"},
+        )
+        answer = (response.output_text or "").strip()
+        if not answer:
+            raise ValueError("The model returned an empty response.")
+        return {"agent_id": payload.agent_id, "answer": answer, "model": CHAT_MODEL}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Agent reply failed: " + str(exc)[:240])
 
 @router.get("/office", response_class=HTMLResponse)
 def ai_headquarters():
     return r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Headquarters</title>
+<title>AI Headquarters · Vice City</title>
 <style>
-:root{color-scheme:dark;--bg:#0a101b;--panel:#151f30;--line:#2a3b52;--text:#edf3fb;--muted:#9aacc2;--green:#73dfaa;--amber:#ffd17d;--red:#ff8d94;--blue:#8bc4ff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#1a2d43 0,#0a101b 62%);color:var(--text);font:14px system-ui,-apple-system,Segoe UI,sans-serif}
-header{max-width:1200px;margin:auto;padding:18px 18px 8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-h1{font-size:25px;margin:2px 0}.muted{color:var(--muted)}.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue)}
-a{color:var(--blue)}button{border:1px solid var(--line);background:#20334b;color:var(--text);border-radius:9px;padding:9px 12px;font-weight:650}
-.wrap{max-width:1200px;margin:auto;padding:10px 18px 28px}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:10px 0 16px}
-.stat,.panel,.agent{background:linear-gradient(145deg,#19283b,#111b2a);border:1px solid var(--line);border-radius:13px;padding:13px}.stat b{display:block;font-size:22px;margin-top:4px}
-.office{position:relative;overflow:hidden;border:1px solid #38516c;border-radius:18px;min-height:450px;background-color:#17283a;background-image:linear-gradient(rgba(130,170,210,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(130,170,210,.06) 1px,transparent 1px);background-size:28px 28px;box-shadow:inset 0 0 70px #07101d}
-.officebar{display:flex;justify-content:space-between;gap:10px;padding:13px 16px;border-bottom:1px solid #30465e;background:#101b2a}
-.floor{padding:24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
-.desk{min-height:155px;border:1px solid #38516b;border-radius:12px;background:rgba(9,18,30,.48);padding:12px;position:relative}
-.desk:after{content:"";position:absolute;bottom:15px;left:18%;right:18%;height:9px;border-radius:3px;background:#526a83;box-shadow:0 7px 0 #263c53}
-.employee{display:flex;align-items:center;gap:12px;cursor:pointer;position:relative;z-index:1}
-.avatar{width:52px;height:58px;position:relative;flex:none;image-rendering:pixelated;animation:bob 2.3s ease-in-out infinite}
-.avatar .head{position:absolute;top:2px;left:11px;width:30px;height:27px;background:#e9b98c;border:4px solid #26374a;box-shadow:inset 0 -5px #c98e68}
-.avatar .hair{position:absolute;top:0;left:10px;width:32px;height:10px;background:#273447;z-index:2}
-.avatar .body{position:absolute;top:29px;left:8px;width:36px;height:26px;background:var(--shirt,#4b9bba);border:4px solid #26374a}
-.avatar .legs{position:absolute;bottom:0;left:13px;width:26px;height:8px;background:#34445a}
-.avatar.busy .body{animation:typing .22s steps(2) infinite alternate}
-.avatar.idle{filter:saturate(.65);animation:none}
-@keyframes bob{50%{transform:translateY(-4px)}}@keyframes typing{to{transform:translateY(2px)}}
-.agentname{font-weight:750}.role{font-size:12px;color:var(--muted);margin-top:2px}.state{font-size:11px;margin-top:7px;color:var(--green)}
-.desklabel{position:absolute;bottom:30px;left:12px;font-size:10px;color:#9aafc4;letter-spacing:.1em;text-transform:uppercase}
-.agentgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
-.agent{cursor:pointer;text-align:left;color:var(--text);width:100%}.agent:hover{border-color:var(--blue)}.agenttop{display:flex;align-items:center;gap:10px}.mini{width:33px;height:38px;transform:scale(.72);transform-origin:top left;margin-right:-8px}
-.feed{max-height:250px;overflow:auto}.event{padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}.event:last-child{border:0}
-.badge{display:inline-block;padding:3px 7px;border-radius:20px;background:#26384d;font-size:11px;color:var(--muted)}.green{color:var(--green)}.amber{color:var(--amber)}.red{color:var(--red)}
-.detail{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:18px;z-index:5}.detail.open{display:flex}.dialog{max-width:520px;width:100%;background:#142033;border:1px solid #45617f;border-radius:16px;padding:20px;box-shadow:0 20px 70px #000b}.dialog h2{margin-top:0}
-.bottom{display:grid;grid-template-columns:1.2fr 1fr;gap:12px;margin-top:14px}
-@media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:10px}.desk{min-height:145px}.agentgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.bottom{grid-template-columns:1fr}.office{min-height:500px}}
-@media(max-width:430px){.floor{grid-template-columns:1fr}.desk{min-height:115px}.agentgrid{grid-template-columns:1fr 1fr}}
+:root{color-scheme:dark;--bg:#080c1b;--panel:#111a32;--line:#34466c;--text:#f5f4ff;--muted:#a8b2ce;--cyan:#4ce7f3;--pink:#ff4fc8;--gold:#ffd37d;--green:#78efb3;--red:#ff849e}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#27204d 0,#0a1023 52%,#080c1b 100%);color:var(--text);font:14px system-ui,-apple-system,Segoe UI,sans-serif}
+header{max-width:1500px;margin:auto;padding:14px 20px 8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;margin:0;letter-spacing:.08em;text-transform:uppercase}.muted{color:var(--muted)}.eyebrow{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:var(--cyan)}
+a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53648b;background:#172345;color:var(--text);border-radius:9px;padding:10px 13px;font-weight:650;cursor:pointer}button:hover{border-color:var(--pink)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.wrap{max-width:1500px;margin:auto;padding:8px 20px 24px}.top-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.console-toggle{border-color:var(--pink);color:#ffd9f4}.console{display:none;margin:10px 0 14px;padding:14px;border:1px solid #664a82;border-radius:14px;background:linear-gradient(120deg,#171d3a,#271934)}
+.console.open{display:block}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.stat{background:#0d1730;border:1px solid #34466c;border-radius:10px;padding:11px}.stat span{font-size:11px;color:var(--muted)}.stat b{display:block;font-size:21px;margin-top:4px}
+.office{position:relative;overflow:hidden;border:1px solid #6d4a83;border-radius:18px;min-height:650px;background:linear-gradient(180deg,#211b48 0%,#55305e 24%,#e66b87 42%,#f2a36e 52%,#30234d 53%,#11182f 100%);box-shadow:inset 0 0 80px #080b1d,0 10px 50px #050817aa}
+.skyline{position:absolute;inset:0 0 42% 0;opacity:.8;pointer-events:none;background:linear-gradient(180deg,transparent 0 68%,#131c3b 68%);clip-path:polygon(0 48%,5% 48%,5% 35%,8% 35%,8% 53%,13% 53%,13% 26%,17% 26%,17% 49%,21% 49%,21% 37%,24% 37%,24% 54%,29% 54%,29% 17%,34% 17%,34% 49%,39% 49%,39% 33%,44% 33%,44% 54%,49% 54%,49% 28%,53% 28%,53% 50%,58% 50%,58% 38%,63% 38%,63% 54%,69% 54%,69% 23%,74% 23%,74% 50%,80% 50%,80% 35%,85% 35%,85% 55%,91% 55%,91% 30%,95% 30%,95% 50%,100% 50%,100% 100%,0 100%)}
+.sun{position:absolute;width:180px;height:180px;border-radius:50%;left:50%;top:15%;transform:translateX(-50%);background:linear-gradient(180deg,#ffdf89,#ff6eaa);box-shadow:0 0 55px #ff9b9b99;opacity:.85}
+.sun:after{content:"";position:absolute;inset:58% 0 0;background:repeating-linear-gradient(to bottom,#522b60 0 5px,transparent 5px 12px)}
+.palms{position:absolute;inset:0;pointer-events:none;opacity:.55}
+.palm{position:absolute;bottom:42%;width:120px;height:230px;border-left:7px solid #10172e;border-radius:50%;transform:rotate(10deg)}
+.palm:before{content:"";position:absolute;top:-7px;left:-62px;width:130px;height:65px;border-top:7px solid #10172e;border-radius:50%;transform:rotate(-28deg);box-shadow:30px 13px 0 -3px #10172e,-30px 16px 0 -3px #10172e,8px -16px 0 -3px #10172e}
+.palm.left{left:2%}.palm.right{right:3%;transform:scaleX(-1) rotate(12deg)}
+.officebar{position:relative;z-index:1;display:flex;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid #7d548d;background:#11172dbb;backdrop-filter:blur(5px)}
+.floor{position:relative;z-index:1;padding:180px 30px 35px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 22px;perspective:700px}
+.desk{min-height:160px;border:1px solid #53648b;border-radius:12px;background:linear-gradient(145deg,#17213dcc,#0b122bdc);padding:14px;position:relative;box-shadow:0 8px 0 #090e20,0 12px 20px #070b1d88}
+.desk:after{content:"";position:absolute;bottom:17px;left:16%;right:16%;height:10px;border-radius:3px;background:#4b577a;box-shadow:0 7px 0 #202b4d}
+.employee{display:flex;align-items:center;gap:12px;cursor:pointer;position:relative;z-index:1;min-height:85px}
+.avatar{width:58px;height:65px;position:relative;flex:none;image-rendering:pixelated;animation:bob 2.3s ease-in-out infinite;filter:drop-shadow(0 3px 0 #070b18)}
+.avatar .head{position:absolute;top:2px;left:13px;width:32px;height:28px;background:#e9b98c;border:4px solid #202943;box-shadow:inset 0 -5px #c98e68}
+.avatar .hair{position:absolute;top:0;left:12px;width:34px;height:11px;background:#273047;z-index:2}
+.avatar .body{position:absolute;top:30px;left:9px;width:40px;height:27px;background:var(--shirt,#4b9bba);border:4px solid #202943}
+.avatar .legs{position:absolute;bottom:0;left:14px;width:29px;height:9px;background:#34405e}
+.avatar.busy .body{animation:typing .22s steps(2) infinite alternate}.avatar.idle{filter:saturate(.55);animation:none}
+@keyframes bob{50%{transform:translateY(-5px)}}@keyframes typing{to{transform:translateY(2px)}}
+.agentname{font-weight:800;letter-spacing:.02em}.role{font-size:12px;color:#c0c6df;margin-top:3px}.state{font-size:11px;margin-top:8px;color:var(--green)}
+.desklabel{position:absolute;bottom:31px;left:14px;font-size:10px;color:#aab4d2;letter-spacing:.13em;text-transform:uppercase}
+.badge{display:inline-block;padding:4px 8px;border-radius:20px;background:#242d50;font-size:11px;color:#d9d9f1}.green{color:var(--green)}.amber{color:var(--gold)}.red{color:var(--red)}
+.lower{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.panel{background:linear-gradient(145deg,#141d38,#10162a);border:1px solid #34466c;border-radius:13px;padding:14px}.panel h3{margin:0 0 10px;letter-spacing:.06em;text-transform:uppercase;font-size:13px;color:#e6d5ff}
+.feed{max-height:190px;overflow:auto}.event{padding:8px 0;border-bottom:1px solid #2d3859;font-size:12px}.event:last-child{border:0}
+.detail{position:fixed;inset:0;background:#050817dd;display:none;align-items:center;justify-content:center;padding:18px;z-index:5}.detail.open{display:flex}.dialog{max-width:570px;width:100%;max-height:90%;overflow:auto;background:#121b35;border:1px solid #6d4a83;border-radius:16px;padding:20px;box-shadow:0 20px 70px #000b}
+.dialog h2{margin:0 0 4px}.dialog-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.data{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#c4d2e3;background:#0b1226;padding:10px;border-radius:9px;max-height:190px;overflow:auto}
+.chat{margin-top:12px;border-top:1px solid #34466c;padding-top:12px}.chatlog{min-height:80px;max-height:220px;overflow:auto;background:#0b1226;border-radius:9px;padding:10px;margin:9px 0}
+.bubble{padding:8px 10px;border-radius:9px;margin:6px 0;max-width:95%;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.bubble.user{background:#24345b;margin-left:auto}.bubble.agent{background:#292044;border:1px solid #59406f}
+.chatrow{display:flex;gap:8px}.chatrow input{min-width:0;flex:1;background:#0b1226;color:white;border:1px solid #465579;border-radius:9px;padding:12px}
+.disclosure{font-size:11px;color:#b8aecd;margin:8px 0}.busymsg{color:var(--gold);font-size:12px}
+@media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.floor{grid-template-columns:repeat(2,minmax(0,1fr));padding:160px 15px 24px;gap:14px}.office{min-height:750px}.lower{grid-template-columns:1fr}.sun{width:140px;height:140px}}
+@media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · connected agents</div><h1>AI Headquarters</h1><div class="muted">A live visual view of the systems actually running.</div></div><div><a href="/command">Business Command Center ↗</a> &nbsp; <button id="refresh">Refresh</button></div></header>
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button></div></header>
 <main class="wrap">
+<section class="console" id="console">
 <div class="stats">
-<div class="stat"><span class="muted">Confirmed payouts</span><b id="paid">$0.00</b></div>
-<div class="stat"><span class="muted">Active workers</span><b id="active">—</b></div>
-<div class="stat"><span class="muted">Paper trades</span><b id="trades">—</b></div>
-<div class="stat"><span class="muted">Last update</span><b id="updated" style="font-size:15px">Connecting…</b></div>
+<div class="stat"><span>Confirmed payouts</span><b id="paid">$0.00</b></div>
+<div class="stat"><span>Active workers</span><b id="active">—</b></div>
+<div class="stat"><span>Paper trades</span><b id="trades">—</b></div>
+<div class="stat"><span>Last update</span><b id="updated" style="font-size:15px">Connecting…</b></div>
 </div>
-<section class="office">
-<div class="officebar"><strong>THE OPERATIONS FLOOR</strong><span class="badge" id="connection">Connecting to Railway…</span></div>
+<div class="muted" style="font-size:12px;margin-top:9px">Live operational metrics. Paper-trading results are simulated and are not revenue.</div>
+</section>
+<section class="office" aria-label="Animated AI office">
+<div class="sun"></div><div class="skyline"></div><div class="palms"><div class="palm left"></div><div class="palm right"></div></div>
+<div class="officebar"><strong style="letter-spacing:.15em">THE OPERATIONS FLOOR</strong><span class="badge" id="connection">Connecting to Railway…</span></div>
 <div class="floor" id="floor"></div>
 </section>
-<section class="agentgrid" id="cards"></section>
-<div class="bottom">
-<section class="panel"><h3>Shared activity feed</h3><div class="feed" id="feed"><span class="muted">Loading real system events…</span></div></section>
-<section class="panel"><h3>Operations note</h3><p class="muted">Characters reflect connected system roles and their reported status. Animation is decorative; it is not evidence that work is occurring. Click any employee to inspect the latest available details.</p><div class="event"><span class="green">Green</span> · active/online</div><div class="event"><span class="amber">Amber</span> · waiting, starting, or blocked</div><div class="event"><span class="red">Red</span> · error or failed state</div></section>
+<div class="lower">
+<section class="panel"><h3>Live activity feed</h3><div class="feed" id="feed"><span class="muted">Loading real system events…</span></div></section>
+<section class="panel"><h3>How to interact</h3><p class="muted">Tap an employee to inspect their live status and open a private AI chat. Replies use the current Railway snapshot and are read-only: agents cannot be instructed to bid, trade, contact customers, submit work, or spend money from this panel.</p><span class="badge">AI chat uses your existing OpenAI API billing when you send a question.</span></section>
 </div>
 </main>
-<div class="detail" id="detail"><div class="dialog"><button id="close" style="float:right">Close</button><h2 id="dname">Agent</h2><div class="muted" id="drole"></div><p id="dstate"></p><pre id="ddata" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#c4d2e3"></pre></div></div>
+<div class="detail" id="detail"><div class="dialog">
+<button id="close" style="float:right">Close</button><h2 id="dname">Agent</h2><div class="muted" id="drole"></div><p id="dstate"></p>
+<div class="dialog-actions"><button id="askBtn">Open private chat</button><button id="dataBtn">Show live data</button></div>
+<pre class="data" id="ddata" hidden></pre>
+<div class="chat" id="chat" hidden><strong>Private agent chat</strong><div class="disclosure">On-demand AI response. Uses the existing OpenAI API key and incurs API usage charges only when you send a message. Limit: 8 questions per agent per hour. This does not send messages outside this app.</div>
+<div class="chatlog" id="chatlog" aria-live="polite"><div class="muted">Ask about this agent's role, current status, recent activity, or blockers.</div></div>
+<form class="chatrow" id="chatform"><input id="chatinput" maxlength="1200" placeholder="Ask this agent a question…" autocomplete="off" required><button id="send" type="submit">Send question</button></form><div class="busymsg" id="chatstatus"></div></div>
+</div></div>
 <script>
-const $=id=>document.getElementById(id);let roster=[];
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+Number(n||0).toFixed(2);
 function person(a){return '<div class="avatar '+(a.active?'busy':'idle')+'" style="--shirt:'+a.shirt+'"><i class="hair"></i><i class="head"></i><i class="body"></i><i class="legs"></i></div>'}
-function show(a){$('dname').textContent=a.name;$('drole').textContent=a.role;$('dstate').textContent='Current status: '+a.state;$('ddata').textContent=JSON.stringify(a.data,null,2);$('detail').classList.add('open')}
+function show(a){selected=a;$('dname').textContent=a.name;$('drole').textContent=a.role;$('dstate').textContent='Current status: '+a.state;$('ddata').textContent=JSON.stringify(a.data,null,2);$('ddata').hidden=true;$('chat').hidden=true;$('askBtn').textContent='Open private chat';$('detail').classList.add('open');renderChat()}
+function renderChat(){const h=historyByAgent[selected.id]||[];$('chatlog').innerHTML=h.length?h.map(m=>'<div class="bubble '+(m.role==='user'?'user':'agent')+'">'+esc(m.content)+'</div>').join(''):'<div class="muted">Ask about this agent\\'s role, current status, recent activity, or blockers.</div>';$('chatlog').scrollTop=$('chatlog').scrollHeight}
 function render(){ $('floor').innerHTML=roster.map(a=>'<div class="desk"><div class="employee" data-id="'+a.id+'">'+person(a)+'<div><div class="agentname">'+esc(a.name)+'</div><div class="role">'+esc(a.role)+'</div><div class="state">'+esc(a.state)+'</div></div></div><div class="desklabel">'+esc(a.desk)+'</div></div>').join('');
-$('cards').innerHTML=roster.map(a=>'<button class="agent" data-id="'+a.id+'"><div class="agenttop">'+person(a)+'<div><div class="agentname">'+esc(a.name)+'</div><div class="role">'+esc(a.role)+'</div></div></div><p class="role">'+esc(a.summary)+'</p><span class="badge">'+esc(a.state)+'</span></button>').join('');
-document.querySelectorAll('[data-id]').forEach(el=>el.addEventListener('click',()=>show(roster.find(a=>a.id===el.dataset.id))));
+document.querySelectorAll('.employee[data-id]').forEach(el=>el.addEventListener('click',()=>show(roster.find(a=>a.id===el.dataset.id))));
 }
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(url+' '+r.status);return r.json()}
 async function refresh(){try{
-const [status,bounty,task,supervisor]=await Promise.all([get('/api/status'),get('/api/bounty/status'),get('/api/taskops/status'),get('/api/ops/supervisor')]);
-const bountyAgent=bounty.agent||{}, taskState=task.status||{}, sup=supervisor.supervisor||{};
-const traderAgents=(status.agents||[]).map((a,i)=>({id:a.agent,name:['Avery','Blake','Cameron','Devon'][i]||a.agent,role:'Paper Trading · '+a.agent.replace('trader_',''),desk:'MARKET ANALYSIS',shirt:['#397eac','#9a6cbd','#4f9d82','#b17b47'][i],active:a.status==='active'&&status.status?.state==='working',state:status.status?.state||a.status,summary:a.settled_trades+' settled · '+a.wins+' wins / '+a.losses+' losses',data:a}));
+const results=await Promise.allSettled([get('/api/status'),get('/api/bounty/status'),get('/api/taskops/status'),get('/api/ops/supervisor')]);
+const status=results[0].status==='fulfilled'?results[0].value:{};
+const bounty=results[1].status==='fulfilled'?results[1].value:{};
+const task=results[2].status==='fulfilled'?results[2].value:{};
+const supervisor=results[3].status==='fulfilled'?results[3].value:{};
+const bountyAgent=bounty.agent||bounty||{},taskState=task.status||task,sup=supervisor.supervisor||supervisor;
+const traderAgents=(status.agents||[]).map((a,i)=>({id:a.agent,name:['Avery','Blake','Cameron','Devon'][i]||a.agent,role:'Paper Trading · '+String(a.agent||'').replace('trader_',''),desk:'MARKET ANALYSIS',shirt:['#397eac','#9a6cbd','#4f9d82','#b17b47'][i],active:a.status==='active'&&status.status?.state==='working',state:status.status?.state||a.status||'unknown',summary:(a.settled_trades||0)+' settled · '+(a.wins||0)+' wins / '+(a.losses||0)+' losses',data:{agent:a,runtime:status.status,config:status.config}}));
 roster=[
-{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:taskState.state==='online'||taskState.state==='scanning',state:taskState.state||'unknown',summary:(task.tasks||[]).length+' saved opportunities',data:task},
+{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:['online','scanning'].includes(taskState.state),state:taskState.state||'unknown',summary:(task.tasks||[]).length+' saved opportunities',data:task},
 {id:'bounty-bidder',name:'Jordan',role:'Bounty Bidder',desk:'BID DESK',shirt:'#b47b51',active:bountyAgent.state==='online',state:bountyAgent.state||'unknown',summary:(bountyAgent.bids_placed||0)+' bids placed',data:bounty},
-{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:sup.state==='online'||sup.state==='monitoring',state:sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
+{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:['online','monitoring'].includes(sup.state),state:sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
 ...traderAgents
 ];
-const paid=Number(sup.payouts_succeeded_cents||0)/100;$('paid').textContent=money(paid);$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;$('trades').textContent=String(status.paper?.trades?.length||0);$('updated').textContent=new Date().toLocaleTimeString();$('connection').textContent='Live data connected';$('connection').className='badge green';
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time)+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load all agent data: '+e.message}
-}
-$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};refresh();setInterval(refresh,10000);
+const paid=Number(sup.payouts_succeeded_cents||0)/100;$('paid').textContent=money(paid);$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;$('trades').textContent=String(status.paper?.trades?.length||0);$('updated').textContent=new Date().toLocaleTimeString();
+const failures=results.filter(x=>x.status==='rejected').length;$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
+}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
+async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
+const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
+try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
+catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
+finally{$('send').disabled=false;input.focus()}}
+$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
+$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
+$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
+$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
+$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
 </script></body></html>"""
