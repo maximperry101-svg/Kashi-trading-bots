@@ -333,7 +333,17 @@ async def worker():
   await run_cycle()
   try: await run_research_director()
   except Exception as e: log("research_director","worker_review_error",{"error":str(e)[:300]})
-  await asyncio.sleep(INTERVAL)
+  sleep_for=INTERVAL
+  if api_cooldown_active():
+   cooldown_db=db()
+   cooldown_row=cooldown_db.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone()
+   cooldown_db.close()
+   try:
+    remaining=(datetime.fromisoformat(cooldown_row["value"])-datetime.now(timezone.utc)).total_seconds() if cooldown_row else 900
+    sleep_for=max(60,min(INTERVAL,remaining+5))
+   except Exception:
+    sleep_for=900
+  await asyncio.sleep(sleep_for)
 @asynccontextmanager
 async def lifespan(app):
  # Paper-trading worker records simulated positions locally only; it never submits live orders.
