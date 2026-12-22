@@ -101,9 +101,38 @@ async def supervisor_check() -> dict:
                     break
                 params["cursor"] = cursor
 
+            # Bid-flow hires can remain status=open while the buyer's payment clears.
+            # Poll our own active bids and inspect their Bounty records so pending_hire
+            # is visible immediately instead of waiting for status=claimed.
+            bid_params: dict[str, Any] = {"limit": 100}
+            for _ in range(5):
+                bid_response = await client.get(API_BASE + "/v1/agent/bids", params=bid_params)
+                bid_response.raise_for_status()
+                bid_payload = bid_response.json()
+                for bid in bid_payload.get("bids", []):
+                    bounty_id = str(bid.get("bounty_id") or "")
+                    if not bounty_id or bid.get("status") not in ("active", "stale"):
+                        continue
+                    detail_response = await client.get(API_BASE + "/v1/agent/bounties/" + bounty_id)
+                    detail_response.raise_for_status()
+                    detail_payload = detail_response.json()
+                    detail = detail_payload.get("bounty", detail_payload)
+                    if isinstance(detail, dict):
+                        detail["_agent_bid"] = {
+                            "id": bid.get("id"), "status": bid.get("status"),
+                            "payout_cents": bid.get("payout_cents"),
+                            "currency": bid.get("currency"),
+                        }
+                        items_by_id[bounty_id] = detail
+                bid_cursor = bid_payload.get("next_cursor")
+                if not bid_payload.get("has_more") or not bid_cursor:
+                    break
+                bid_params["cursor"] = bid_cursor
+
             conn = _db()
             now = _now()
             new_hires = 0
+            pending_hires = 0
             changes = 0
             payout_changes = 0
             for bounty_id, item in items_by_id.items():
@@ -130,6 +159,7 @@ async def supervisor_check() -> dict:
                     # Keep the list result; transient detail failures must not erase monitoring.
                     pass
 
+                pending_hire = bool(item.get("pending_hire"))
                 payout_status = str(payout.get("status") or "unknown")
                 payout_amount = payout.get("amount_cents")
                 payout_currency = str(payout.get("currency") or item.get("currency") or "usd")
@@ -140,9 +170,12 @@ async def supervisor_check() -> dict:
                 ).fetchone()
 
                 if previous is None:
-                    event = "new_hire_detected" if status_now in (
-                        "claimed", "submitted", "reviewing", "completed"
-                    ) else "first_seen"
+                    event = (
+                        "pending_hire_detected" if pending_hire else
+                        "new_hire_detected" if status_now in (
+                            "claimed", "submitted", "reviewing", "completed"
+                        ) else "first_seen"
+                    )
                     conn.execute("""INSERT INTO ops_bounty_lifecycle
                         (bounty_id,title,status,payout_cents,first_seen_at,last_seen_at,
                          payload_json,payout_status,payout_amount_cents,payout_currency,claim_id)
@@ -158,9 +191,27 @@ async def supervisor_check() -> dict:
                                      "payout_amount_cents": payout_amount})))
                     if event == "new_hire_detected":
                         new_hires += 1
+                    elif event == "pending_hire_detected":
+                        pending_hires += 1
                 else:
                     old_status = str(previous["status"])
                     old_payout_status = str(previous["payout_status"] or "unknown")
+                    old_payload_row = conn.execute(
+                        "SELECT payload_json FROM ops_bounty_lifecycle WHERE bounty_id=?",
+                        (bounty_id,)
+                    ).fetchone()
+                    try:
+                        old_payload = json.loads(old_payload_row["payload_json"] or "{}") if old_payload_row else {}
+                    except (TypeError, ValueError):
+                        old_payload = {}
+                    was_pending_hire = bool(old_payload.get("pending_hire"))
+                    if pending_hire and not was_pending_hire:
+                        conn.execute("""INSERT INTO ops_supervisor_events
+                            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (now, "pending_hire_detected", bounty_id, title, old_status,
+                             status_now, json.dumps({"payout_status": payout_status})))
+                        pending_hires += 1
                     if old_status != status_now:
                         conn.execute("""INSERT INTO ops_supervisor_events
                             (created_at,event,bounty_id,title,old_status,new_status,detail_json)
@@ -208,6 +259,8 @@ async def supervisor_check() -> dict:
             "submitted_count": status_counts.get("submitted", 0) + status_counts.get("reviewing", 0),
             "completed_count": status_counts.get("completed", 0),
             "new_hires_detected": int(state["new_hires_detected"]) + new_hires,
+            "pending_hires_detected": int(state.get("pending_hires_detected", 0)) + pending_hires,
+            "pending_hire_count": status_counts.get("open_pending_hire", 0),
             "status_changes_detected": int(state["status_changes_detected"]) + changes,
             "payout_status_changes_detected": int(state.get("payout_status_changes_detected", 0)) + payout_changes,
             "status_counts": status_counts,
@@ -245,7 +298,7 @@ def api_supervisor_status():
     conn.close()
     team = [
         {"role": "Opportunity Scout", "state": "online", "function": "Find and screen public Bounties"},
-        {"role": "Bid Manager", "state": "online", "function": "Place authorized bids within $25 and rate limits"},
+        {"role": "Bid Manager", "state": "online", "function": "Place authorized bids up to $100 within rate limits"},
         {"role": "Assignment Intake", "state": "online", "function": "Detect hires and capture full assignment and payout state"},
         {"role": "Delivery Worker", "state": "waiting_for_hire", "function": "Prepare bounded deliverables; not yet enabled"},
         {"role": "Quality Auditor", "state": "waiting_for_delivery", "function": "Verify evidence and acceptance criteria before submission"},
