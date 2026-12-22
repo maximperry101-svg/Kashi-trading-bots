@@ -153,11 +153,11 @@ async def run_cycle():
    filter_counts["usable_quotes"]+=1
    candidates.append(m)
   close_values=[]
-   for item in markets:
-    value=item.get("close_time") or item.get("expiration_time")
-    if value:
-     try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
-     except (TypeError,ValueError): pass
+  for item in markets:
+   value=item.get("close_time") or item.get("expiration_time")
+   if value:
+    try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
+    except (TypeError,ValueError): pass
   log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
   # Limit LLM spend while scanning; prioritize markets with the most recent volume.
   candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),reverse=True)[:MAX_MARKETS_PER_CYCLE]
