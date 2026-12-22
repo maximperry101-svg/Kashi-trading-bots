@@ -1362,6 +1362,28 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 </ul></div>
 <script>
 function el(t,x){const n=document.createElement(t);n.textContent=x??'';return n;}
+let ownerToken=localStorage.getItem('ai_hq_owner_token')||'';
+async function submitApprovedDraft(bountyId,button,statusEl){
+ if(!window.confirm('Submit this reviewed text deliverable to the Bounty owner now? This sends it externally and cannot be recalled.'))return;
+ button.disabled=true;statusEl.textContent='Preparing owner authorization…';
+ try{
+  if(!ownerToken){
+   const password=window.prompt('Enter your owner-control password to authorize this submission:');
+   if(!password)throw new Error('Owner authorization cancelled.');
+   const login=await fetch('/api/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+   const loginData=await login.json();
+   if(!login.ok)throw new Error(loginData.detail||'Owner login failed.');
+   ownerToken=loginData.token;localStorage.setItem('ai_hq_owner_token',ownerToken);
+  }
+  statusEl.textContent='Submitting owner-approved draft…';
+  const response=await fetch('/api/bounty/work/'+encodeURIComponent(bountyId)+'/submit',{method:'POST',headers:{'Authorization':'Bearer '+ownerToken,'Content-Type':'application/json'},body:JSON.stringify({approved:true})});
+  const data=await response.json();
+  if(!response.ok){if(response.status===401){ownerToken='';localStorage.removeItem('ai_hq_owner_token');}throw new Error(data.detail||'Submission failed.');}
+  statusEl.textContent=data.already_submitted?'Already submitted.':'Submitted successfully. Submission ID: '+(data.submission_id||'recorded');
+  button.textContent='Submitted';button.disabled=true;
+  await refresh();
+ }catch(e){statusEl.textContent='Not submitted: '+e.message;button.disabled=false;}
+}
 async function refresh(){
  try{
   const r=await fetch('/api/bounty/status');const d=await r.json();const a=d.agent||{};
@@ -1393,8 +1415,15 @@ async function refresh(){
      preview.append(draftText);
      for(const check of packet.internal_draft.qa||[])preview.append(el('p','✓ '+check));
      item.append(preview);
+     if(w.status==='claimed'&&['profile_sample_audit','single_email_draft'].includes(packet.task_type)){
+      item.append(el('small','Submission sends this exact text to the Bounty owner. Review it above before proceeding.'));
+      const submit=el('button','Submit reviewed draft');submit.type='button';
+      const submitStatus=el('small','');
+      submit.addEventListener('click',()=>submitApprovedDraft(w.bounty_id,submit,submitStatus));
+      item.append(submit,submitStatus);
+     }
     }
-    item.append(el('small',packet.evidence_policy+' Deliverable: '+packet.deliverable_status+'. Owner approval required; external submission disabled.'));
+    item.append(el('small',packet.evidence_policy+' Deliverable: '+packet.deliverable_status+'. External submission requires owner login and a separate confirmation.'));
    }else if(w.status==='claimed'){
     item.append(el('p','Work packet not yet generated; manual review required.'));
    }
