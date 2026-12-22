@@ -63,7 +63,23 @@ async def office_agent_chat(payload: AgentChatRequest):
             raise ValueError("The model returned an empty response.")
         return {"agent_id": payload.agent_id, "answer": answer, "model": CHAT_MODEL}
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Agent reply failed: " + str(exc)[:240])
+        status_code = getattr(exc, "status_code", None)
+        message = str(exc).lower()
+        if status_code == 429 or "rate_limit_exceeded" in message or "rate limit" in message:
+            raise HTTPException(
+                status_code=429,
+                detail="OpenAI has temporarily rate-limited this API key or model. The agent cannot reply until the API limit resets. No app setting needs to be changed."
+            )
+        if status_code in (401, 403) or "invalid_api_key" in message:
+            raise HTTPException(
+                status_code=503,
+                detail="OpenAI rejected the configured API key or its permissions. The Railway OPENAI_API_KEY setting needs attention."
+            )
+        print(f"[office-chat] upstream failure ({type(exc).__name__}): {str(exc)[:300]}", flush=True)
+        raise HTTPException(
+            status_code=502,
+            detail="The agent service reached OpenAI but the request failed. The technical error was recorded in Railway logs."
+        )
 
 @router.get("/manifest.webmanifest")
 def pwa_manifest():
