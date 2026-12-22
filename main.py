@@ -172,42 +172,35 @@ async def run_cycle():
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
   for idx,m in enumerate(candidates):
    running["current_task"]=f"Analyzing {idx+1}/{len(candidates)}: {m.get('ticker')}"
-   results=await asyncio.gather(*(analyst(role,mission,m) for role,mission in TEAM.items()))
-   probs=[a["probability_yes"] for a in results]
-   mean=statistics.mean(probs)
-   spread=max(probs)-min(probs)
-   yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
-   no_ask=get_price(m,"no_ask_dollars","no_ask")
-   yes_edge=mean-yes_ask
-   no_edge=(1-mean)-no_ask
-   side="yes" if yes_edge>=no_edge else "no"
-   edge=max(yes_edge,no_edge)
-   high_conf=all(a["confidence"]>=0.55 for a in results)
-   consensus=(spread<=0.20 and all(a["recommendation"]!="PASS" for a in results))
-   analysis={"agents":results,"mean_probability_yes":round(mean,4),"probability_spread":round(spread,4),"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"caveat":"LLM estimates are unverified opinions, not calibrated probabilities or live external research."}
-   for result in results: log(result["role"],"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[])})
-   log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
-   if edge<MIN_EDGE or not high_conf or not consensus: continue
-   if side=="yes":
-    price=yes_ask
-    agree=sum(1 for a in results if a["probability_yes"]>yes_ask)
-   else:
-    price=no_ask
-    agree=sum(1 for a in results if (1-a["probability_yes"])>no_ask)
-   if agree<2 or price<=0 or price>=1: continue
-   c=db()
-   exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open'").fetchone()[0]
-   duplicate=c.execute("SELECT 1 FROM paper_trades WHERE ticker=? AND status='open'",(m.get("ticker"),)).fetchone()
-   if exposure>=MAX_OPEN_EXPOSURE or duplicate:
-    c.close(); continue
-   contracts=max(1,min(5,int(MAX_TRADE/price)))
-   cost=round(contracts*price,4)
-   if cost>MAX_TRADE or exposure+cost>MAX_OPEN_EXPOSURE:
-    c.close(); continue
-   c.execute("INSERT INTO paper_trades(created_at,ticker,title,side,contracts,entry_price,entry_cost,analysis) VALUES(?,?,?,?,?,?,?,?)",(now(),m.get("ticker"),m.get("title"),side,contracts,price,cost,json.dumps(analysis)))
-   trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
-   running["paper_trades"]+=1
-   log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"note":"SIMULATED ONLY; no Kalshi order submitted"})
+   for role,mission in TEAM.items():
+    result=await analyst(role,mission,m)
+    log(role,"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[]),"analysis_ok":result.get("analysis_ok",False),"response_id":result.get("response_id")})
+    if not result.get("analysis_ok"): continue
+    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
+    no_ask=get_price(m,"no_ask_dollars","no_ask")
+    yes_edge=result["probability_yes"]-yes_ask
+    no_edge=(1-result["probability_yes"])-no_ask
+    side="yes" if yes_edge>=no_edge else "no"
+    edge=max(yes_edge,no_edge)
+    price=yes_ask if side=="yes" else no_ask
+    directional=result["recommendation"]==("YES" if side=="yes" else "NO")
+    assessment={"agent":role,"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"reason":result["reason"],"caveat":"Unverified single-model estimate; not calibrated and not live external research."}
+    log("overseer","agent_review",{**assessment,"decision":"PASS"})
+    if result["confidence"]<OVERSEER_POLICY["min_confidence"] or edge<OVERSEER_POLICY["min_edge"] or not directional or not (0<price<1): continue
+    c=db()
+    exposure=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE status='open' AND agent=?",(role,)).fetchone()[0]
+    spent=c.execute("SELECT COALESCE(SUM(entry_cost),0) FROM paper_trades WHERE agent=?",(role,)).fetchone()[0]
+    duplicate=c.execute("SELECT 1 FROM paper_trades WHERE ticker=? AND status='open' AND agent=?",(m.get("ticker"),role)).fetchone()
+    if exposure>=OVERSEER_POLICY["max_open_exposure_per_agent"] or spent>=STARTING_BANKROLL or duplicate:
+     c.close(); continue
+    contracts=max(1,min(5,int(MAX_TRADE/price)))
+    cost=round(contracts*price,4)
+    if cost>MAX_TRADE or exposure+cost>OVERSEER_POLICY["max_open_exposure_per_agent"] or spent+cost>STARTING_BANKROLL:
+     c.close(); continue
+    c.execute("INSERT INTO paper_trades(created_at,ticker,title,side,contracts,entry_price,entry_cost,analysis,agent) VALUES(?,?,?,?,?,?,?,?,?)",(now(),m.get("ticker"),m.get("title"),side,contracts,price,cost,json.dumps(assessment),role))
+    trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
+    running["paper_trades"]+=1
+    log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"note":"SIMULATED ONLY; separate agent ledger; no Kalshi order submitted"})
   running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
   running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates)})
  except Exception as e:
