@@ -315,10 +315,14 @@ async def scan_bounties() -> dict:
         async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "TaskOps-Worker/1.0"}) as client:
             creds = await _register_or_load(client)
             key = creds["api_key"]
-            await _save_card(client, key)
             agent_response = await client.get(API_BASE + "/v1/agent", headers={"Authorization": "Bearer " + key})
             agent_response.raise_for_status()
             agent_info = agent_response.json()
+            if not agent_info.get("card"):
+                await _save_card(client, key)
+                agent_response = await client.get(API_BASE + "/v1/agent", headers={"Authorization": "Bearer " + key})
+                agent_response.raise_for_status()
+                agent_info = agent_response.json()
             collected: dict[str, dict] = {}
             params: dict[str, Any] = {"status": "open", "limit": 100}
             for _ in range(5):
