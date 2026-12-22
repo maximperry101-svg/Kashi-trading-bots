@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 
 _TMP = tempfile.TemporaryDirectory()
 os.environ["DATABASE_PATH"] = os.path.join(_TMP.name, "fresh.db")
@@ -50,7 +51,7 @@ class SupervisorSchemaTests(unittest.TestCase):
     def test_missing_credentials_fails_closed(self):
         previous = ops_supervisor.AGENT_FILE
         try:
-            ops_supervisor.AGENT_FILE = os.path.join(_TMP.name, "missing.json")
+            ops_supervisor.AGENT_FILE = Path(_TMP.name) / "missing.json"
             import asyncio
             result = asyncio.run(ops_supervisor.supervisor_check())
             self.assertFalse(result["ok"])
