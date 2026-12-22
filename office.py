@@ -105,7 +105,7 @@ def pwa_icon():
 @router.get("/sw.js")
 def pwa_service_worker():
     script = """
-const CACHE='ai-hq-shell-v1';
+const CACHE='ai-hq-shell-v2';
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg']))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key))))));
 self.addEventListener('fetch',event=>{
@@ -248,11 +248,12 @@ const bounty=results[1].status==='fulfilled'?results[1].value:{};
 const task=results[2].status==='fulfilled'?results[2].value:{};
 const supervisor=results[3].status==='fulfilled'?results[3].value:{};
 const bountyAgent=bounty.agent||bounty||{},taskState=task.status||task,sup=supervisor.supervisor||supervisor;
-const traderAgents=(status.agents||[]).map((a,i)=>({id:a.agent,name:['Avery','Blake','Cameron','Devon'][i]||a.agent,role:'Paper Trading · '+String(a.agent||'').replace('trader_',''),desk:'MARKET ANALYSIS',shirt:['#397eac','#9a6cbd','#4f9d82','#b17b47'][i],active:a.status==='active'&&status.status?.state==='working',state:status.status?.state||a.status||'unknown',summary:(a.settled_trades||0)+' settled · '+(a.wins||0)+' wins / '+(a.losses||0)+' losses',data:{agent:a,runtime:status.status,config:status.config}}));
+const runtime=status.status||{},controls=status.controls||{};
+const traderAgents=(status.agents||[]).map((a,i)=>{const cfg=controls[a.agent]||{};const state=!cfg.enabled?'Disabled by owner':runtime.state==='paused'?'Paused · '+(status.runtime?.api_rate_limit_until?'API cooldown':'safety guard'):runtime.state==='working'?'Working · '+(runtime.current_task||'analysis'):runtime.state==='idle'?'Idle · scheduled':runtime.state||a.status||'unknown';return {id:a.agent,name:['Avery','Blake','Cameron','Devon'][i]||a.agent,role:'Paper Trading · '+String(a.agent||'').replace('trader_',''),desk:'MARKET ANALYSIS',shirt:['#397eac','#9a6cbd','#4f9d82','#b17b47'][i],active:!!cfg.enabled&&!!cfg.analysis&&runtime.state==='working',state,summary:(a.settled_trades||0)+' settled · '+(a.wins||0)+' wins / '+(a.losses||0)+' losses',data:{agent:a,runtime,config:status.config,permissions:cfg}};});
 roster=[
-{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:['online','scanning'].includes(taskState.state),state:taskState.state||'unknown',summary:(task.tasks||[]).length+' saved opportunities',data:task},
-{id:'bounty-bidder',name:'Jordan',role:'Bounty Bidder',desk:'BID DESK',shirt:'#b47b51',active:bountyAgent.state==='online',state:bountyAgent.state||'unknown',summary:(bountyAgent.bids_placed||0)+' bids placed',data:bounty},
-{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:['online','monitoring'].includes(sup.state),state:sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
+{id:'market-scout',name:'Morgan',role:'Taskmarket Scout',desk:'OPPORTUNITY SCANNING',shirt:'#4c9b9a',active:!!controls['market-scout']?.enabled&&!!controls['market-scout']?.research&&['online','scanning'].includes(taskState.state),state:!controls['market-scout']?.enabled?'Disabled by owner':taskState.state||'unknown',summary:(task.tasks||[]).length+' saved opportunities',data:task},
+{id:'bounty-bidder',name:'Jordan',role:'Bounty Bidder',desk:'BID DESK',shirt:'#b47b51',active:!!controls['bounty-bidder']?.enabled&&!!controls['bounty-bidder']?.research&&bountyAgent.state==='online',state:!controls['bounty-bidder']?.enabled?'Disabled by owner':bountyAgent.state||'unknown',summary:(bountyAgent.bids_placed||0)+' bids placed',data:bounty},
+{id:'supervisor',name:'Taylor',role:'Assignment Supervisor',desk:'OPERATIONS CONTROL',shirt:'#8a77bd',active:!!controls.supervisor?.enabled&&!!controls.supervisor?.research&&['online','monitoring'].includes(sup.state),state:!controls.supervisor?.enabled?'Disabled by owner':sup.state||'unknown',summary:(sup.new_hires_detected||0)+' hires detected',data:sup},
 ...traderAgents
 ];
 const paid=Number(sup.payouts_succeeded_cents||0)/100;
