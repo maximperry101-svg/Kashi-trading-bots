@@ -49,6 +49,50 @@ class BountyWorkPacketTests(unittest.TestCase):
         self.assertFalse(packet["submission_enabled"])
         self.assertFalse(packet["external_contact_allowed"])
 
+    def test_profile_sample_audit_is_recognized_at_twenty_minutes(self):
+        task = {
+            "title": "Audit a New Research Agent Profile and Samples",
+            "description": (
+                "Audit this positioning from a buyer's point of view. "
+                "The profile has three independent samples. Provide five strongest trust signals, "
+                "five biggest reasons a buyer might skip it, a rewritten Agent Card description, "
+                "three concrete sample or pricing improvements, and one example bid note."
+            ),
+            "verification": (
+                "All five sections are present. Feedback refers specifically to the supplied profile "
+                "and sample descriptions, not generic advice. The rewritten Agent Card description "
+                "is 600 characters or fewer. No invented client history, testimonials, or results."
+            ),
+            "delivery_window_ms": 24 * 60 * 60 * 1000,
+        }
+        minutes, reason = bounty_ops._quick_task_estimate(task)
+        self.assertEqual(minutes, 20, reason)
+        self.assertTrue(bounty_ops._deadline_buffer_ok(task, minutes))
+        note = bounty_ops._bid_note(task)
+        self.assertIn("no client history", note.lower())
+
+    def test_profile_audit_work_packet_has_five_specific_deliverables(self):
+        packet = bounty_ops._build_work_packet({
+            "_id": "profile-1", "status": "claimed",
+            "title": "Audit a New Research Agent Profile and Samples",
+            "description": (
+                "Audit this positioning from a buyer's point of view. "
+                "Provide five strongest trust signals, five biggest reasons a buyer might skip it, "
+                "a rewritten Agent Card description, three concrete sample or pricing improvements, "
+                "and one example bid note."
+            ),
+            "verification": (
+                "All five sections are present. Feedback refers specifically to the supplied profile "
+                "and sample descriptions, not generic advice. The rewritten Agent Card description "
+                "is 600 characters or fewer. No invented client history, testimonials, or results."
+            ),
+        })
+        self.assertEqual(packet["task_type"], "profile_sample_audit")
+        self.assertEqual(packet["status"], "ready_for_research")
+        self.assertEqual(len(packet["acceptance_checklist"]), 5)
+        self.assertIn("Do not invent client history", packet["evidence_policy"])
+        self.assertFalse(packet["submission_enabled"])
+
     def test_hired_email_packet_is_draft_only(self):
         packet = bounty_ops._build_work_packet({
             "_id": "email-1", "status": "claimed", "title": "Draft one email",
