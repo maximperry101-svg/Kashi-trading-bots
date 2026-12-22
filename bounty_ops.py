@@ -1079,13 +1079,89 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
 
 
 
+
+def _render_pdf_document(title: str, body: str) -> bytes:
+    """Render a clean, text-based PDF deliverable in memory."""
+    import re
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import LETTER
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import inch
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
+
+    def safe(value: str) -> str:
+        return (str(value).replace("—", "-").replace("–", "-")
+                .replace("“", '"').replace("”", '"').replace("’", "'")
+                .replace("‘", "'").replace("•", "-"))
+
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=LETTER, rightMargin=0.72*inch, leftMargin=0.72*inch,
+        topMargin=0.68*inch, bottomMargin=0.68*inch,
+        title=safe(title), author="TaskOps Worker",
+    )
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="DocTitle", parent=styles["Title"],
+                              fontName="Helvetica-Bold", fontSize=19, leading=24,
+                              alignment=TA_CENTER, textColor=colors.HexColor("#17324D"),
+                              spaceAfter=8))
+    styles.add(ParagraphStyle(name="Section", parent=styles["Heading2"],
+                              fontName="Helvetica-Bold", fontSize=12, leading=16,
+                              textColor=colors.HexColor("#1D557A"),
+                              spaceBefore=13, spaceAfter=5, keepWithNext=True))
+    styles.add(ParagraphStyle(name="Subhead", parent=styles["Heading3"],
+                              fontName="Helvetica-Bold", fontSize=10, leading=13,
+                              textColor=colors.HexColor("#25384A"),
+                              spaceBefore=7, spaceAfter=3, keepWithNext=True))
+    styles["BodyText"].fontName = "Helvetica"
+    styles["BodyText"].fontSize = 9.5
+    styles["BodyText"].leading = 14
+    styles["BodyText"].spaceAfter = 5
+    story = [Paragraph(escape(safe(title)), styles["DocTitle"]),
+             HRFlowable(width="100%", thickness=1, color=colors.HexColor("#9BB4C8")),
+             Spacer(1, 10)]
+    for raw in safe(body).splitlines():
+        line = raw.strip()
+        if not line:
+            story.append(Spacer(1, 3))
+            continue
+        if re.match(r"^\\d+[.)]\\s+|^\\d+\\)\\s+", line) or (line.isupper() and len(line) < 95):
+            story.append(Paragraph(escape(line), styles["Section"]))
+        elif line in {"OPEN", "DISCOVER", "POSITION", "INVITE A TRIAL", "CLOSE"} or line.startswith("OBJECTION:"):
+            story.append(Paragraph(escape(line), styles["Subhead"]))
+        else:
+            story.append(Paragraph(escape(line), styles["BodyText"]))
+    def footer(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#667788"))
+        canvas.drawString(0.72*inch, 0.42*inch, "Prepared from the buyer brief; product facts require buyer confirmation.")
+        canvas.drawRightString(7.78*inch, 0.42*inch, f"Page {document.page}")
+        canvas.restoreState()
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    return buffer.getvalue()
+
+
+def _submission_response_fields(result: dict) -> tuple[str | None, str | None]:
+    """Normalize the documented Bounty submission response, including older wrappers."""
+    if not isinstance(result, dict):
+        return None, None
+    submission = result.get("submission", result)
+    if not isinstance(submission, dict):
+        return None, None
+    return (submission.get("submission_id") or submission.get("id"),
+            submission.get("verification_status") or submission.get("status"))
+
+
 def _build_approved_submission_payload(bounty_id: str, packet: dict) -> dict | None:
     """Return a text-only submission for supported drafts; never auto-submit or invent files."""
     if not isinstance(packet, dict) or packet.get("status") != "draft_ready_for_owner_review":
         return None
-    if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft"):
-        # Other accepted task types may require a PDF, spreadsheet, media, or live research.
-        # Keep them blocked until their exact deliverable format and QA are implemented.
+    if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft", "premium_pen_sales_package"):
+        # Research lists and media tasks remain blocked until source collection or media QA exists.
         return None
     draft = packet.get("internal_draft")
     text = draft.get("text") if isinstance(draft, dict) else None
@@ -1094,6 +1170,25 @@ def _build_approved_submission_payload(bounty_id: str, packet: dict) -> dict | N
     qa = draft.get("qa") if isinstance(draft, dict) else None
     if not isinstance(qa, list) or not qa:
         return None
+    if packet.get("task_type") == "premium_pen_sales_package":
+        pdf_bytes = _render_pdf_document(packet.get("title") or "Premium Pen Sales Package", text.strip())
+        if not pdf_bytes.startswith(b"%PDF") or len(pdf_bytes) < 1000:
+            return None
+        return {
+            "deliverables": [{
+                "key": "final",
+                "label": "Premium Pen Sales Package",
+                "mime_type": "application/pdf",
+                "type": "file",
+                "data": {},
+            }],
+            "file_upload": {
+                "filename": "premium-pen-sales-package.pdf",
+                "content_type": "application/pdf",
+                "content": pdf_bytes,
+            },
+            "idempotency_key": f"taskops-owner-submit:{bounty_id}:v1",
+        }
     return {
         "deliverables": [{
             "key": "final",
@@ -1252,7 +1347,7 @@ async def api_submit_bounty_work(bounty_id: str, request: Request):
     payload = _build_approved_submission_payload(bounty_id, packet)
     if payload is None:
         conn.close()
-        raise HTTPException(409, "This task does not yet have a supported, QA-checked text deliverable. It remains owner-review only.")
+        raise HTTPException(409, "This task does not yet have a supported, QA-checked deliverable. It remains owner-review only.")
     conn.execute("""CREATE TABLE IF NOT EXISTS bounty_submission_log (
         bounty_id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, status TEXT NOT NULL,
         submission_id TEXT, response_json TEXT, updated_at TEXT NOT NULL
@@ -1289,6 +1384,33 @@ async def api_submit_bounty_work(bounty_id: str, request: Request):
             current = detail_payload.get("bounty", detail_payload)
             if str(current.get("status") or "").lower() != "claimed":
                 raise HTTPException(409, "The authoritative Bounty status is no longer claimed.")
+            file_upload = payload.pop("file_upload", None)
+            if file_upload:
+                upload_response = await client.post(
+                    API_BASE + f"/v1/agent/bounties/{bounty_id}/attachments",
+                    json={
+                        "filename": file_upload["filename"],
+                        "content_type": file_upload["content_type"],
+                        "size": len(file_upload["content"]),
+                    },
+                )
+                upload_response.raise_for_status()
+                upload_info = upload_response.json()
+                attachment_id = upload_info.get("attachment_id")
+                upload_url = upload_info.get("upload_url")
+                upload_headers = upload_info.get("headers") or {}
+                if not attachment_id or not upload_url:
+                    raise HTTPException(502, "Bounty attachment service returned an incomplete upload instruction.")
+                async with httpx.AsyncClient(timeout=60) as uploader:
+                    put_response = await uploader.put(
+                        upload_url, content=file_upload["content"], headers=upload_headers,
+                    )
+                    put_response.raise_for_status()
+                complete_response = await client.post(
+                    API_BASE + f"/v1/agent/attachments/{attachment_id}/complete",
+                )
+                complete_response.raise_for_status()
+                payload["deliverables"][0]["data"] = {"attachment_id": attachment_id}
             response = await client.post(
                 API_BASE + f"/v1/agent/bounties/{bounty_id}/submissions",
                 json=payload,
@@ -1310,19 +1432,18 @@ async def api_submit_bounty_work(bounty_id: str, request: Request):
         conn.close()
         raise HTTPException(502, "Submission failed; retry uses the same idempotency key. " + str(exc)[:250])
 
-    submission = result.get("submission", result) if isinstance(result, dict) else {}
-    submission_id = submission.get("id") if isinstance(submission, dict) else None
+    submission_id, verification_status = _submission_response_fields(result)
     conn = _db()
     conn.execute(
         """UPDATE bounty_submission_log SET status='submitted',submission_id=?,
         response_json=?,updated_at=? WHERE bounty_id=?""",
-        (submission_id, json.dumps({"status": submission.get("status") if isinstance(submission, dict) else None}),
+        (submission_id, json.dumps({"verification_status": verification_status}),
          utcnow(), bounty_id),
     )
     conn.commit()
     conn.close()
     return {"ok": True, "bounty_id": bounty_id, "submission_id": submission_id,
-            "status": submission.get("status") if isinstance(submission, dict) else "submitted",
+            "status": verification_status or "pending",
             "authority": "Submitted only after authenticated owner approval."}
 
 
@@ -1415,7 +1536,7 @@ async function refresh(){
      preview.append(draftText);
      for(const check of packet.internal_draft.qa||[])preview.append(el('p','✓ '+check));
      item.append(preview);
-     if(w.status==='claimed'&&['profile_sample_audit','single_email_draft'].includes(packet.task_type)){
+     if(w.status==='claimed'&&['profile_sample_audit','single_email_draft','premium_pen_sales_package'].includes(packet.task_type)){
       item.append(el('small','Submission sends this exact text to the Bounty owner. Review it above before proceeding.'));
       const submit=el('button','Submit reviewed draft');submit.type='button';
       const submitStatus=el('small','');
