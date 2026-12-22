@@ -893,22 +893,4 @@ async function refresh(){
 }
 document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
 refresh();setInterval(refresh,15000);
-</script></body></html>"""+Number(w.payout_usd).toFixed(2)));
-   item.append(el('small','Bounty ID: '+w.bounty_id+' | Last seen: '+w.last_seen_at));
-   if(w.verification)item.append(el('p','Verification: '+w.verification.slice(0,450)));
-   workBox.append(item);
-  }
-  const body=document.getElementById('rows');body.replaceChildren();
-  for(const b of d.bounties||[]){
-   const tr=el('tr');tr.append(el('td',String(b.score)));
-   const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
-   tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
-   tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
-   const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
-  }
-  if(!(d.bounties||[]).length)body.append(el('tr','No open Bounties saved yet. The scanner will refresh automatically.'));
- }catch(e){document.getElementById('summary').textContent='Dashboard error: '+e;}
-}
-document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
-refresh();setInterval(refresh,15000);
 </script></body></html>"""
