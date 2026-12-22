@@ -92,6 +92,9 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .officebar{position:relative;z-index:1;display:flex;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid #7d548d;background:#11172dbb;backdrop-filter:blur(5px)}
 .floor{position:relative;z-index:1;padding:180px 30px 35px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 22px;perspective:700px}
 .desk{min-height:160px;border:1px solid #53648b;border-radius:12px;background:linear-gradient(145deg,#17213dcc,#0b122bdc);padding:14px;position:relative;box-shadow:0 8px 0 #090e20,0 12px 20px #070b1d88}
+.desk .employee{animation:deskfloat 4s ease-in-out infinite}
+.desk:nth-child(even) .employee{animation-delay:-1.7s}
+@keyframes deskfloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
 .desk:after{content:"";position:absolute;bottom:17px;left:16%;right:16%;height:10px;border-radius:3px;background:#4b577a;box-shadow:0 7px 0 #202b4d}
 .employee{display:flex;align-items:center;gap:12px;cursor:pointer;position:relative;z-index:1;min-height:85px}
 .avatar{width:58px;height:65px;position:relative;flex:none;image-rendering:pixelated;animation:bob 2.3s ease-in-out infinite;filter:drop-shadow(0 3px 0 #070b18)}
@@ -99,6 +102,10 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .avatar .hair{position:absolute;top:0;left:12px;width:34px;height:11px;background:#273047;z-index:2}
 .avatar .body{position:absolute;top:30px;left:9px;width:40px;height:27px;background:var(--shirt,#4b9bba);border:4px solid #202943}
 .avatar .legs{position:absolute;bottom:0;left:14px;width:29px;height:9px;background:#34405e}
+.avatar .legs:before,.avatar .legs:after{content:"";position:absolute;bottom:0;width:9px;height:12px;background:#34405e;transform-origin:top;animation:step .28s steps(2) infinite alternate}
+.avatar .legs:before{left:2px}.avatar .legs:after{right:2px;animation-delay:.14s}
+.avatar.busy .head{animation:look 3s ease-in-out infinite}
+@keyframes step{to{transform:rotate(22deg) translateY(2px)}}@keyframes look{50%{transform:translateX(2px)}}
 .avatar.busy .body{animation:typing .22s steps(2) infinite alternate}.avatar.idle{filter:saturate(.55);animation:none}
 @keyframes bob{50%{transform:translateY(-5px)}}@keyframes typing{to{transform:translateY(2px)}}
 .agentname{font-weight:800;letter-spacing:.02em}.role{font-size:12px;color:#c0c6df;margin-top:3px}.state{font-size:11px;margin-top:8px;color:var(--green)}
@@ -183,25 +190,14 @@ roster=[
 ...traderAgents
 ];
 const paid=Number(sup.payouts_succeeded_cents||0)/100;
-$('paid').textContent=money(paid);$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;
-$('bids').textContent=String(bountyAgent.bids_placed||0);$('hires').textContent=String(sup.new_hires_detected||0);$('completed').textContent=String(sup.completed_count||0);
-$('opps').textContent=String((task.tasks||[]).length);$('trades').textContent=String(status.paper?.trades?.length||0);
-$('apicost').textContent='$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
-if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
-async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
-const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
-catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
-finally{$('send').disabled=false;input.focus()}}
-$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
-$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
-$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
-$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
-$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+Number(status.config?.api_cost_actual_usd||0).toFixed(4);
+$('paid').textContent=money(paid);
+$('active').textContent=roster.filter(a=>a.active).length+' / '+roster.length;
+$('bids').textContent=String(bountyAgent.bids_placed??'—');
+$('hires').textContent=String(sup.new_hires_detected??'—');
+$('completed').textContent=String(sup.completed_count??'—');
+$('opps').textContent=String(task.tasks?.length??'—');
+$('trades').textContent=String(status.paper?.trades?.length??'—');
+$('apicost').textContent=status.config?.api_cost_actual_usd==null?'Not reported':'$'+Number(status.config.api_cost_actual_usd).toFixed(4);
 $('teamstatus').innerHTML=roster.map(a=>'<div class="owner-row"><span>'+esc(a.name)+' · '+esc(a.role)+'</span><strong>'+esc(a.state)+'</strong></div>').join('');
 const attention=[];
 if(results.some(x=>x.status==='rejected'))attention.push('One or more live data sources could not be reached.');
@@ -209,58 +205,17 @@ if(bountyAgent.payouts_enabled===false)attention.push('Bounty payout setup is no
 if(sup.last_error)attention.push('Supervisor error: '+sup.last_error);
 if(taskState.state==='error')attention.push('Opportunity scout reports an error.');
 if(status.config?.openai_key_configured===false)attention.push('Paper-trading worker reports its OpenAI key is not configured.');
-$('attention').innerHTML=attention.length?attention.map(x=>'<div class="owner-alert">'+esc(x)+'</div>').join(''):'<div class="owner-good">No reported alerts from the connected sources.</div>';
-$('pipeline').innerHTML=[['Bids placed',bountyAgent.bids_placed||0],['Hires detected',sup.new_hires_detected||0],['Jobs completed',sup.completed_count||0],['Successful payouts',money(paid)],['Pending payout',money(Number(sup.payouts_pending_cents||0)/100)],['Held payout',money(Number(sup.payouts_held_cents||0)/100)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+$('attention').innerHTML=attention.length?attention.map(x=>'<div class="owner-alert">'+esc(x)+'</div>').join(''):'<div class="owner-good">No reported alerts from connected sources.</div>';
+$('pipeline').innerHTML=[['Bids placed',bountyAgent.bids_placed??'—'],['Hires detected',sup.new_hires_detected??'—'],['Jobs completed',sup.completed_count??'—'],['Successful payouts',money(paid)],['Pending payout',money(Number(sup.payouts_pending_cents||0)/100)],['Held payout',money(Number(sup.payouts_held_cents||0)/100)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
 const paper=status.paper||{};
-$('paperstats').innerHTML=[['Simulated realized P&L','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
-if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
-async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
-const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
-catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
-finally{$('send').disabled=false;input.focus()}}
-$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
-$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
-$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
-$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
-$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+Number(paper.realized_gross_pnl||0).toFixed(2)],['Open simulated exposure','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
-if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
-async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
-const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
-catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
-finally{$('send').disabled=false;input.focus()}}
-$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
-$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
-$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
-$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
-$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+Number(paper.open_exposure||0).toFixed(2)],['Settled positions',paper.settled_count||0],['Recorded model API cost','$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
-if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
-}catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
-async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
-const h=historyByAgent[selected.id]||(historyByAgent[selected.id]=[]);h.push({role:'user',content:message});input.value='';renderChat();$('send').disabled=true;$('chatstatus').textContent='Agent is considering your question…';
-try{const r=await fetch('/api/office/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:selected.id,message:message,context:selected.data,history:h.slice(-8)})});const data=await r.json();if(!r.ok)throw Error(data.detail||('HTTP '+r.status));h.push({role:'assistant',content:data.answer});renderChat();$('chatstatus').textContent='Reply from '+data.model+'.'}
-catch(err){h.pop();renderChat();$('chatstatus').textContent='Could not get a reply: '+err.message}
-finally{$('send').disabled=false;input.focus()}}
-$('consoleBtn').onclick=()=>{const open=$('console').classList.toggle('open');$('consoleBtn').setAttribute('aria-expanded',String(open));$('consoleBtn').textContent=open?'Ops dashboard ▴':'Ops dashboard ▾'};
-$('refresh').onclick=refresh;$('close').onclick=()=>$('detail').classList.remove('open');$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').classList.remove('open')};
-$('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
-$('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
-$('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+Number(status.config?.api_cost_actual_usd||0).toFixed(4)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+$('paperstats').innerHTML=[['Simulated realized P&L','$'+Number(paper.realized_gross_pnl||0).toFixed(2)],['Open simulated exposure','$'+Number(paper.open_exposure||0).toFixed(2)],['Settled positions',paper.settled_count??'—'],['Recorded model API cost',status.config?.api_cost_actual_usd==null?'Not reported':'$'+Number(status.config.api_cost_actual_usd).toFixed(4)]].map(x=>'<div class="owner-row"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
 $('updated').textContent=new Date().toLocaleTimeString();
-const failures=results.filter(x=>x.status==='rejected').length;$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';$('connection').className='badge '+(failures?'amber':'green');
-const events=status.events||[];$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';render();
+const failures=results.filter(x=>x.status==='rejected').length;
+$('connection').textContent=failures?'Partial data · '+failures+' source(s) unavailable':'Live data connected';
+$('connection').className='badge '+(failures?'amber':'green');
+const events=status.events||[];
+$('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';
+render();
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
 }catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}}
 async function sendMessage(e){e.preventDefault();if(!selected)return;const input=$('chatinput'),message=input.value.trim();if(!message)return;
