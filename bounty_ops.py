@@ -352,7 +352,7 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
         "investor", "institutional", "fundraising", "decision-maker", "decision maker",
         "hiring manager", "job posting", "careers page", "currently hiring",
         "verified email", "email verification", "direct email", "confidential",
-        "attached", "attachment", "pdf", "phone call", "cold call", "purchase",
+        "attached", "attachment", "phone call", "cold call", "purchase",
         "buy a", "subscription", "credit card", "payment required", "physical",
         "medical", "legal advice", "financial advice", "revenue estimate",
         "500 ", "1000 ", "1500 ",
