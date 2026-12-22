@@ -21,9 +21,9 @@ client=None
 OPENAI_KEY_CONFIGURED=False
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting","last_error":None,"markets_seen":0,"paper_trades":0}
 TEAM={
- "researcher_a":"Independent analyst. Estimate the probability that this market resolves YES. Use only the market title, rules, price and your general knowledge. Do not invent current facts or sources. If evidence is insufficient, return low confidence and say so.",
- "researcher_b":"Independent second analyst. Form your own probability estimate for YES. Challenge ambiguous wording and settlement criteria. Do not copy another analyst. Do not invent current facts or sources.",
- "contrarian":"Skeptical analyst. Identify why the obvious interpretation or market price could be wrong, then provide an independent YES probability. Penalize missing evidence and unclear resolution rules.",
+"researcher_a":"FUNDAMENTALS ANALYST. Independently estimate P(YES) from exact contract wording, event structure, base rates, and durable facts you genuinely know. Separate facts from assumptions; identify strongest evidence for and against YES. Never invent current scores, news, injuries, polls, prices, or sources. If current information is needed but not supplied, lower confidence and PASS.",
+"researcher_b":"CONTRACT AND DATA AUDITOR. Independently interpret the settlement rules, authority, deadlines, exceptions, and ambiguity; assess whether quotes and displayed liquidity are usable. Do not copy other analysts or invent facts. Ambiguous settlement or stale/missing quotes means PASS.",
+"contrarian":"ADVERSARIAL RISK ANALYST. Assume the apparent edge is wrong and try to disprove it. Identify counterarguments, missing information, base-rate traps, selection bias, correlated exposure, and why price may already reflect information. Give an independent estimate only after the challenge. Be willing to PASS.",
 }
 def now(): return datetime.now(timezone.utc).isoformat()
 def db():
@@ -52,7 +52,7 @@ def get_price(m,*keys):
 async def fetch_markets():
  # Kalshi uses cursor pagination. Read a bounded number of full pages and
  # deduplicate by ticker so the scanner is not restricted to the newest 100.
- params={"status":"open","limit":1000}
+ params={"limit":1000,"mve_filter":"exclude","min_close_ts":int(time.time())}
  collected={}
  async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"KalshiPaperResearch/1.0"}) as h:
   for _ in range(5):
@@ -68,7 +68,7 @@ async def analyst(role,mission,market):
  if not client: return {"role":role,"probability_yes":0.5,"confidence":0,"reason":"OPENAI_API_KEY missing"}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","close_time","expiration_time"]}
  prompt=f"""You are {role}. {mission}
-Analyze this Kalshi binary event market. Return ONLY valid JSON with keys probability_yes (number 0..1), confidence (number 0..1), recommendation (YES, NO, or PASS), reason (max 500 chars), missing_evidence (array of strings).
+You are one member of an independent forecasting committee. Do not coordinate with or imitate the other analysts. Treat exact settlement rules as binding. Estimate P(YES), not a feeling. Do not confuse market price with true probability. Consider the opposing outcome. High confidence requires strong, specific evidence; missing live evidence is a reason to PASS, not guess. Return ONLY valid JSON with keys probability_yes (0..1), confidence (0..1), recommendation (YES, NO, or PASS), reason (max 500 chars), missing_evidence (array), evidence_for (array), evidence_against (array). Never fabricate citations, current facts, sources, stats, injuries, scores, or news. General model knowledge is not live evidence. If event timing or settlement is unclear, PASS.
 Be conservative. Market title/rules can be ambiguous. General model knowledge is not live evidence. If the outcome depends on current/future facts you cannot verify, reduce confidence. Never fabricate citations, data, or research.
 Market data: {json.dumps(payload,default=str)}"""
  try:
@@ -152,7 +152,13 @@ async def run_cycle():
    # A positive best bid is not required when both asks are usable.
    filter_counts["usable_quotes"]+=1
    candidates.append(m)
-  log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True})
+   close_values=[]
+   for item in markets:
+    value=item.get("close_time") or item.get("expiration_time")
+    if value:
+     try: close_values.append(datetime.fromisoformat(str(value).replace("Z","+00:00")).isoformat())
+     except (TypeError,ValueError): pass
+   log("market_scanner","market_filter_summary",{"markets_received":len(markets),"counts":filter_counts,"eligible_before_cap":len(candidates),"minimum_24h_volume":MIN_VOLUME,"excluded_multivariate":True,"scanner_utc_now":current_time.isoformat(),"sample_close_times":close_values[:5]})
   # Limit LLM spend while scanning; prioritize markets with the most recent volume.
   candidates=sorted(candidates,key=lambda m:num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),reverse=True)[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
@@ -171,7 +177,8 @@ async def run_cycle():
    high_conf=all(a["confidence"]>=0.55 for a in results)
    consensus=(spread<=0.20 and all(a["recommendation"]!="PASS" for a in results))
    analysis={"agents":results,"mean_probability_yes":round(mean,4),"probability_spread":round(spread,4),"selected_side":side,"estimated_edge":round(edge,4),"market_price_yes_ask":yes_ask,"market_price_no_ask":no_ask,"caveat":"LLM estimates are unverified opinions, not calibrated probabilities or live external research."}
-   log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
+    for result in results: log(result["role"],"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[])})
+    log("trading_director","market_review",{"ticker":m.get("ticker"),"title":m.get("title"),**analysis})
    if edge<MIN_EDGE or not high_conf or not consensus: continue
    if side=="yes":
     price=yes_ask
