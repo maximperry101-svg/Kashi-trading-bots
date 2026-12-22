@@ -118,6 +118,7 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
   return results
  except Exception as e:
   if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"analyst_rate_limit")
+  running["last_error"]=str(e)[:1000]
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in TEAM}
 
@@ -199,7 +200,7 @@ async def settle_open_trades(markets):
    log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
 async def run_cycle():
  global client, OPENAI_KEY_CONFIGURED
- running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"
+ running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"; running["last_error"]=None
  # Refresh the secret at cycle start instead of relying only on import-time state.
  api_key=os.getenv("OPENAI_API_KEY","").strip()
  OPENAI_KEY_CONFIGURED=bool(api_key)
@@ -301,8 +302,13 @@ async def run_cycle():
     trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
     running["paper_trades"]+=1
     log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"note":"SIMULATED ONLY; separate agent ledger; no Kalshi order submitted"})
-  running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
-  running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates)})
+  if api_cooldown_active():
+   cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
+   cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
+   running["state"]="paused"; running["current_task"]="Paused by OpenAI rate-limit cooldown until "+cooldown_until
+  else:
+   running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
+  running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates),"paused":api_cooldown_active()})
  except Exception as e:
   running["state"]="error"; running["last_error"]=str(e)[:1000]; running["current_task"]="Cycle failed; retrying after interval"
   log("system","cycle_error",{"error":str(e)[:1000]})
