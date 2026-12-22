@@ -326,13 +326,12 @@ async def worker():
   await asyncio.sleep(INTERVAL)
 @asynccontextmanager
 async def lifespan(app):
- task=asyncio.create_task(worker())
+ # Trading is intentionally paused while the task-earning experiment is evaluated.
  task_ops_task=asyncio.create_task(task_ops_worker())
  yield
- task.cancel(); task_ops_task.cancel()
- for background_task in (task, task_ops_task):
-  try: await background_task
-  except asyncio.CancelledError: pass
+ task_ops_task.cancel()
+ try: await task_ops_task
+ except asyncio.CancelledError: pass
 app=FastAPI(title="AI Task Operations and Paper Trading Lab",lifespan=lifespan)
 app.include_router(task_ops_router)
 @app.get("/health")
