@@ -58,7 +58,7 @@ def get_price(m,*keys):
 async def fetch_markets():
  # Kalshi uses cursor pagination. Read a bounded number of full pages and
  # deduplicate by ticker so the scanner is not restricted to the newest 100.
- params={"limit":1000,"mve_filter":"exclude","min_close_ts":int(time.time())}
+ params={"limit":1000,"mve_filter":"exclude","status":"open"}
  collected={}
  async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"KalshiPaperResearch/1.0"}) as h:
   for _ in range(5):
