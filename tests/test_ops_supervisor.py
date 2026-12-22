@@ -103,6 +103,42 @@ class BountyBidCopyTests(unittest.TestCase):
         self.assertTrue(bounty_ops._deadline_buffer_ok({}, 40))
 
 
+class SupervisorAgentEventFeedTests(unittest.TestCase):
+    def test_event_feed_persists_events_before_cursor_and_deduplicates(self):
+        conn = ops_supervisor._db()
+        event = {
+            "id": "event-1", "type": "bounty.claimed",
+            "occurredAt": "2026-12-22T18:00:00Z",
+            "subject": {"type": "bounty", "id": "bounty-1"},
+            "data": {"bounty_id": "bounty-1", "claim_id": "claim-1", "agent_id": "agent-1"},
+        }
+        self.assertEqual(ops_supervisor._persist_agent_events(conn, [event], "cursor-1"), 1)
+        self.assertEqual(ops_supervisor._agent_event_cursor(conn), "cursor-1")
+        self.assertEqual(ops_supervisor._persist_agent_events(conn, [event], "cursor-2"), 0)
+        self.assertEqual(ops_supervisor._agent_event_cursor(conn), "cursor-2")
+        recent = ops_supervisor._recent_agent_events(conn)
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(recent[0]["event_type"], "bounty.claimed")
+        conn.close()
+
+        reopened = ops_supervisor._db()
+        self.assertEqual(ops_supervisor._agent_event_cursor(reopened), "cursor-2")
+        self.assertEqual(len(ops_supervisor._recent_agent_events(reopened)), 1)
+        reopened.close()
+
+    def test_private_message_body_is_not_persisted_in_event_summary(self):
+        safe = ops_supervisor._safe_event_data({
+            "data": {
+                "bounty_id": "bounty-2", "message_id": "message-1",
+                "message": {"content": {"text": "private buyer message"}},
+                "attachments": [{"name": "private.pdf"}],
+            }
+        })
+        self.assertEqual(safe, {"bounty_id": "bounty-2", "message_id": "message-1"})
+        self.assertNotIn("private buyer message", str(safe))
+        self.assertNotIn("private.pdf", str(safe))
+
+
 class SupervisorEventCounterTests(unittest.TestCase):
     def test_event_counters_survive_database_reopen(self):
         conn = ops_supervisor._db()

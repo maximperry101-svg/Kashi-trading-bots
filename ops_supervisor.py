@@ -53,6 +53,128 @@ def _event_counts(conn) -> dict[str, int]:
     return {str(row["event"]): int(row["total"] or 0) for row in rows}
 
 
+def _ensure_agent_event_tables(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS ops_agent_events (
+        event_id TEXT PRIMARY KEY, occurred_at TEXT, event_type TEXT,
+        bounty_id TEXT, data_json TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS ops_agent_event_cursor (
+        id INTEGER PRIMARY KEY CHECK(id=1), cursor TEXT, updated_at TEXT
+    )""")
+    conn.commit()
+
+
+def _agent_event_cursor(conn) -> str | None:
+    row = conn.execute("SELECT cursor FROM ops_agent_event_cursor WHERE id=1").fetchone()
+    return str(row["cursor"]) if row and row["cursor"] else None
+
+
+def _safe_event_data(event: dict) -> dict:
+    """Keep lifecycle metadata; deliberately exclude private message bodies and files."""
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    allowed = (
+        "bounty_id", "pending_hire", "payout", "reason", "agent_id", "claim_id",
+        "submission_id", "message_id", "review_deadline_at", "status",
+        "completed_stage_count", "stage_count",
+    )
+    return {key: data[key] for key in allowed if key in data}
+
+
+def _persist_agent_events(conn, events: list[dict], next_cursor: str | None) -> int:
+    """Persist unseen events before advancing the opaque cursor."""
+    _ensure_agent_event_tables(conn)
+    inserted = 0
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_id = str(event.get("id") or "").strip()
+        if not event_id:
+            continue
+        data = _safe_event_data(event)
+        bounty_id = data.get("bounty_id")
+        if not bounty_id and isinstance(event.get("subject"), dict):
+            subject = event["subject"]
+            if subject.get("type") == "bounty":
+                bounty_id = subject.get("id")
+        cursor = conn.execute(
+            """INSERT OR IGNORE INTO ops_agent_events
+            (event_id,occurred_at,event_type,bounty_id,data_json)
+            VALUES(?,?,?,?,?)""",
+            (event_id, str(event.get("occurredAt") or ""),
+             str(event.get("type") or "unknown"), str(bounty_id or ""),
+             json.dumps(data, default=str)),
+        )
+        inserted += max(0, cursor.rowcount)
+    conn.execute(
+        """INSERT INTO ops_agent_event_cursor(id,cursor,updated_at) VALUES(1,?,?)
+        ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at""",
+        (next_cursor, _now()),
+    )
+    conn.commit()
+    return inserted
+
+
+def _recent_agent_events(conn, limit: int = 20) -> list[dict]:
+    _ensure_agent_event_tables(conn)
+    rows = conn.execute(
+        """SELECT event_id,occurred_at,event_type,bounty_id,data_json
+        FROM ops_agent_events ORDER BY occurred_at DESC,event_id DESC LIMIT ?""",
+        (max(1, min(100, limit)),),
+    ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["data"] = json.loads(item.pop("data_json") or "{}")
+        except (TypeError, ValueError):
+            item["data"] = {}
+        result.append(item)
+    return result
+
+
+async def _poll_agent_events(client: httpx.AsyncClient, conn, key: str) -> dict:
+    """Recover lifecycle events using Bounty's durable cursor feed."""
+    _ensure_agent_event_tables(conn)
+    cursor = _agent_event_cursor(conn)
+    cursor_reset = False
+    inserted_total = 0
+    pages = 0
+    caught_up = False
+    for _ in range(20):
+        params: dict[str, Any] = {"limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        response = await client.get(API_BASE + "/v1/agent/events", params=params)
+        if response.status_code == 400:
+            try:
+                error_code = response.json().get("error", {}).get("code")
+            except (ValueError, AttributeError):
+                error_code = None
+            if error_code == "INVALID_CURSOR" and cursor and not cursor_reset:
+                cursor = None
+                cursor_reset = True
+                conn.execute("DELETE FROM ops_agent_event_cursor WHERE id=1")
+                conn.commit()
+                continue
+        response.raise_for_status()
+        payload = response.json()
+        events = payload.get("events") if isinstance(payload.get("events"), list) else []
+        next_cursor = payload.get("next_cursor")
+        inserted_total += _persist_agent_events(conn, events, next_cursor)
+        pages += 1
+        cursor = next_cursor
+        if not payload.get("has_more") or not cursor:
+            caught_up = True
+            break
+    total = conn.execute("SELECT COUNT(*) FROM ops_agent_events").fetchone()[0]
+    return {
+        "ok": True, "pages": pages, "new_events": inserted_total,
+        "total_events_saved": int(total or 0), "cursor_reset": cursor_reset,
+        "caught_up": caught_up,
+        "last_poll_at": _now(),
+    }
+
+
 def _db():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     conn = sqlite3.connect(DB, timeout=30)
@@ -146,6 +268,12 @@ async def supervisor_check() -> dict:
                 bid_params["cursor"] = bid_cursor
 
             conn = _db()
+            event_sync = {"ok": False, "error": "Event feed not polled yet"}
+            try:
+                event_sync = await _poll_agent_events(client, conn, key)
+            except Exception as event_exc:
+                # Keep the existing status/bid polling alive if the optional event feed fails.
+                event_sync = {"ok": False, "error": str(event_exc)[:300], "last_poll_at": _now()}
             now = _now()
             new_hires = 0
             pending_hires = 0
@@ -268,6 +396,7 @@ async def supervisor_check() -> dict:
                 old_status,new_status FROM ops_supervisor_events
                 ORDER BY id DESC LIMIT 25""").fetchall()
             event_counts = _event_counts(conn)
+            recent_agent_events = _recent_agent_events(conn, 20)
             conn.close()
 
         status_counts: dict[str, int] = {}
@@ -300,6 +429,8 @@ async def supervisor_check() -> dict:
             "payouts_succeeded_cents": payout_totals["succeeded"],
             "payouts_canceled_cents": payout_totals["canceled"],
             "recent_events": [dict(r) for r in recent],
+            "agent_event_sync": event_sync,
+            "recent_agent_events": recent_agent_events,
         })
         return {"ok": True, "items_seen": len(items_by_id), "new_hires": new_hires,
                 "status_changes": changes, "payout_changes": payout_changes,
@@ -326,6 +457,8 @@ def api_supervisor_status():
     rows = conn.execute("""SELECT bounty_id,title,status,payout_cents,first_seen_at,
         last_seen_at,payout_status,payout_amount_cents,payout_currency,claim_id
         FROM ops_bounty_lifecycle ORDER BY last_seen_at DESC LIMIT 50""").fetchall()
+    recent_agent_events = _recent_agent_events(conn, 20)
+    event_cursor = _agent_event_cursor(conn)
     conn.close()
     team = [
         {"role": "Opportunity Scout", "state": "online", "function": "Find and screen public Bounties"},
@@ -335,6 +468,8 @@ def api_supervisor_status():
         {"role": "Quality Auditor", "state": "waiting_for_delivery", "function": "Verify evidence and acceptance criteria before submission"},
     ]
     return {"team": team, "supervisor": state, "tracked_bounties": [dict(r) for r in rows],
+            "recent_agent_events": recent_agent_events,
+            "event_cursor_saved": bool(event_cursor),
             "poll_interval_seconds": POLL_SECONDS,
             "authority": "monitoring only; no buyer contact, submissions, or spending"}
 
