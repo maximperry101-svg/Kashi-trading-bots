@@ -36,6 +36,53 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _is_current_open_task(status: Any, expires_at: Any, now=None) -> bool:
+    """Exclude closed, expired, and malformed-expiry records from the live opportunity list."""
+    if str(status or "").strip().lower() != "open":
+        return False
+    if not expires_at:
+        return True
+    try:
+        expiry = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return expiry > current
+    except (TypeError, ValueError):
+        return False
+
+
+def _task_recommendation(score: int, blockers: list[str]) -> str:
+    """Separate hard prerequisites from listings that still need human scope review."""
+    if any("Requires" in str(item) for item in blockers):
+        return "blocked until verified"
+    if blockers:
+        return "manual review required"
+    if score >= 65:
+        return "priority review"
+    if score >= 45:
+        return "review if capacity allows"
+    return "low priority / likely poor fit"
+
+
+def _public_task_details(raw_json: Any) -> dict:
+    """Expose only useful public brief fields for manual review; never expose raw task payloads."""
+    try:
+        raw = json.loads(raw_json or "{}") if isinstance(raw_json, str) else (raw_json or {})
+    except (TypeError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    allowed = (
+        "description", "instructions", "verification", "verificationCriteria",
+        "acceptanceCriteria", "requirements", "identity", "verifiedBy",
+        "stakeRequired", "campaignCard",
+    )
+    return {key: raw[key] for key in allowed if key in raw}
+
+
 def _db():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     conn = sqlite3.connect(DB, timeout=30)
@@ -90,7 +137,7 @@ def _classify(task: dict) -> dict:
     campaign = task.get("campaignCard") or {}
     total_reward = _usd(task.get("reward"))
     unit_reward = _usd(campaign.get("unitPrice")) if mode == "campaign" else total_reward
-    if unit_reward <= 0:
+    if mode != "campaign" and unit_reward <= 0:
         unit_reward = total_reward
 
     categories = [
@@ -125,6 +172,8 @@ def _classify(task: dict) -> dict:
     if any(term in text for term in ("log in", "create an account", "credit card", "bank card", "identity verification")):
         blockers.append("Requires external account access or identity steps.")
     if mode == "campaign":
+        if unit_reward <= 0:
+            blockers.append("Per-unit campaign reward is missing; do not treat the total pool as unit pay.")
         blockers.append("Campaign pricing is per unit; verify remaining units and acceptance rules.")
     if chain_id == 4217:
         token = "OUSD (Tempo)"
@@ -157,14 +206,7 @@ def _classify(task: dict) -> dict:
         score -= 15
     score = max(0, min(100, score))
 
-    if any("Requires" in item for item in blockers):
-        recommendation = "blocked until verified"
-    elif score >= 65:
-        recommendation = "priority review"
-    elif score >= 45:
-        recommendation = "review if capacity allows"
-    else:
-        recommendation = "low priority / likely poor fit"
+    recommendation = _task_recommendation(score, blockers)
 
     rationale = (
         f"{category.title()} task; {competition} recorded entries/submissions; "
@@ -298,33 +340,35 @@ def task_status(limit: int = 30) -> dict:
     rows = conn.execute(
         """SELECT task_id, reference_code, title, reward_usd, total_reward_usd,
         token, chain_id, mode, status, created_at, expires_at, platform_fee_bps,
-        submission_count, score, category, blockers_json, rationale, last_seen_at
-        FROM task_opportunities ORDER BY score DESC, reward_usd DESC LIMIT ?""",
-        (max(1, min(100, limit)),),
+        submission_count, score, category, blockers_json, rationale, task_json, last_seen_at
+        FROM task_opportunities ORDER BY score DESC, reward_usd DESC"""
     ).fetchall()
-    conn.close()
-    tasks = []
-    for row in rows:
-        item = dict(row)
-        item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
-        item["recommendation"] = (
-            "blocked until verified" if any("Requires" in x for x in item["blockers"])
-            else "priority review" if item["score"] >= 65
-            else "review if capacity allows" if item["score"] >= 45
-            else "low priority / likely poor fit"
-        )
-        item["url"] = "https://taskmarket.dev/"
-        tasks.append(item)
-    conn = _db()
     totals = conn.execute(
         "SELECT COUNT(*) AS n, COALESCE(MAX(last_seen_at),'') AS last_scan FROM task_opportunities"
     ).fetchone()
     conn.close()
+
+    # Keep historical rows for audit, but never show closed or expired work as actionable.
+    current_rows = [
+        row for row in rows
+        if _is_current_open_task(row["status"], row["expires_at"])
+    ]
+    tasks = []
+    for row in current_rows[:max(1, min(100, limit))]:
+        item = dict(row)
+        item["blockers"] = json.loads(item.pop("blockers_json") or "[]")
+        item["task_details"] = _public_task_details(item.pop("task_json", None))
+        item["recommendation"] = _task_recommendation(item["score"], item["blockers"])
+        item["url"] = "https://taskmarket.dev/"
+        tasks.append(item)
+
     return {
         "status": scout_state,
         "source": "Taskmarket public task API",
         "automation": "Read-only discovery only. No wallet is configured; no task is claimed or submitted.",
         "tasks_total_in_database": totals["n"],
+        "active_open_count": len(current_rows),
+        "stale_saved_count": max(0, int(totals["n"]) - len(current_rows)),
         "last_scan": scout_state.get("last_scan") or totals["last_scan"] or None,
         "tasks": tasks,
     }
@@ -378,12 +422,20 @@ function el(tag,txt){const n=document.createElement(tag);n.textContent=txt??'';r
 async function refresh(){
  const r=await fetch('/api/taskops/status');const d=await r.json();
  const s=d.status||{};
- document.getElementById('summary').textContent='State: '+s.state+' | Tasks scanned: '+s.tasks_seen+' | Current candidates: '+s.eligible_candidates+' | Last scan: '+(d.last_scan||'pending')+' | Mode: '+d.automation+(s.error?' | Error: '+s.error:'');
+ document.getElementById('summary').textContent='State: '+s.state+' | Tasks scanned: '+s.tasks_seen+' | Active open listings: '+(d.active_open_count??s.eligible_candidates??0)+' | Historical/closed/expired: '+(d.stale_saved_count??0)+' | Last scan: '+(d.last_scan||'pending')+' | Mode: '+d.automation+(s.error?' | Error: '+s.error:'');
  const body=document.getElementById('rows');body.replaceChildren();
  for(const t of d.tasks||[]){
   const tr=el('tr');tr.append(el('td',String(t.score)));
   const td=el('td');td.append(el('strong',t.title));td.append(el('br'));td.append(el('small',(t.reference_code||'')+' · '+(t.token||'')));
   if(t.expires_at)td.append(el('div','Expires: '+t.expires_at));
+  const details=el('details');details.append(el('summary','Read task brief'));
+  const taskDetails=t.task_details||{};
+  const brief=el('pre',String(taskDetails.description||taskDetails.instructions||'No full description was provided by the source.'));
+  brief.style.whiteSpace='pre-wrap';brief.style.maxWidth='560px';brief.style.font='12px system-ui';brief.style.color='#c7d4e2';
+  details.append(brief);
+  const verification=taskDetails.verification||taskDetails.verificationCriteria||taskDetails.acceptanceCriteria;
+  if(verification){const v=el('pre',String(verification));v.style.whiteSpace='pre-wrap';v.style.maxWidth='560px';v.style.font='12px system-ui';v.style.color='#aab8c8';details.append(v);}
+  td.append(details);
   tr.append(td);tr.append(el('td','$'+Number(t.reward_usd||0).toFixed(2)+(t.mode==='campaign'?' per unit':'')+(t.platform_fee_bps?' · fee '+(t.platform_fee_bps/100)+'%':'')));
   tr.append(el('td',String(t.submission_count||0)));tr.append(el('td',t.category+' / '+t.mode));
   const assessment=el('td');assessment.append(el('strong',t.recommendation));for(const b of t.blockers||[]){assessment.append(el('br'));assessment.append(el('small',b));}tr.append(assessment);body.append(tr);
