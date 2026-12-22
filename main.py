@@ -9,7 +9,7 @@ from openai import AsyncOpenAI
 from task_ops import router as task_ops_router, task_worker as task_ops_worker
 from bounty_ops import router as bounty_ops_router, bounty_worker as bounty_ops_worker
 from ops_supervisor import router as ops_supervisor_router, supervisor_worker as ops_supervisor_worker
-from office import router as office_router
+from office import router as office_router, studio_worker
 from control_plane import router as control_router, get_agent_settings, all_agent_settings
 from watchdog import router as watchdog_router, worker_supervisor, watchdog_snapshot
 
@@ -465,6 +465,7 @@ async def lifespan(app):
   "task_scout":task_ops_worker,
   "bounty_worker":bounty_ops_worker,
   "ops_supervisor":ops_supervisor_worker,
+  "bot_studio":studio_worker,
  }))
  yield
  watchdog_task.cancel()

@@ -1,6 +1,11 @@
 import os
 import time
 import json
+import asyncio
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from typing import Literal
 from collections import defaultdict, deque
 
 from fastapi import APIRouter, HTTPException, Request
@@ -105,7 +110,7 @@ def pwa_icon():
 @router.get("/sw.js")
 def pwa_service_worker():
     script = """
-const CACHE='ai-hq-shell-v3';
+const CACHE='ai-hq-shell-v4';
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg'])).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('ai-hq-shell-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
@@ -120,7 +125,7 @@ self.addEventListener('fetch',event=>{
 def ai_headquarters():
     return r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080c1b"><meta name="description" content="AI operations command center"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/app-icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/app-icon.svg">
-<title>AI Headquarters · Command Center v3</title>
+<title>AI Headquarters · Command Center v4</title>
 <style>
 :root{color-scheme:dark;--bg:#080c1b;--panel:#111a32;--line:#34466c;--text:#f5f4ff;--muted:#a8b2ce;--cyan:#4ce7f3;--pink:#ff4fc8;--gold:#ffd37d;--green:#78efb3;--red:#ff849e}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#27204d 0,#0a1023 52%,#080c1b 100%);color:var(--text);font:14px system-ui,-apple-system,Segoe UI,sans-serif}
@@ -143,8 +148,8 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 .officebar{position:relative;z-index:1;display:flex;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid #7d548d;background:#11172dbb;backdrop-filter:blur(5px)}
 .floor{position:relative;z-index:1;padding:180px 30px 35px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 22px;perspective:700px}
 .desk{min-height:160px;border:1px solid #53648b;border-radius:12px;background:linear-gradient(145deg,#17213dcc,#0b122bdc);padding:14px;position:relative;box-shadow:0 8px 0 #090e20,0 12px 20px #070b1d88}
-.desk .employee{animation:deskfloat 4s ease-in-out infinite}
-.desk:nth-child(even) .employee{animation-delay:-1.7s}
+.desk .employee{animation:none}
+.desk:nth-child(even) .avatar{animation-delay:-1.7s}
 @keyframes deskfloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
 .desk:after{content:"";position:absolute;bottom:17px;left:16%;right:16%;height:10px;border-radius:3px;background:#4b577a;box-shadow:0 7px 0 #202b4d}
 .employee{display:flex;align-items:center;gap:12px;cursor:pointer;position:relative;z-index:1;min-height:85px}
@@ -186,8 +191,8 @@ header h1{font-size:clamp(18px,4.5vw,28px);letter-spacing:.025em}.top-actions{ga
 .detail{padding:12px;align-items:center}.dialog{max-height:calc(100dvh - 24px);overscroll-behavior:contain}.chatrow input{font-size:16px}.chatstatus{line-height:1.5}.chat-signin{margin-top:8px}.version{font-size:10px;color:var(--muted);letter-spacing:.1em}
 @media(max-width:600px){header{padding:10px 12px;gap:8px}.top-actions{width:100%}.top-actions button{flex:1;padding:9px 8px;font-size:12px}.quicknav{gap:6px}.quicknav a{flex:1;text-align:center;padding:9px 6px}.console{padding:10px;margin-top:6px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:11px}.stat b{font-size:20px}.stat:first-child b{font-size:26px}.floor{grid-template-columns:1fr;padding:88px 10px 16px;gap:9px}.desk{min-height:113px;padding:9px}.desklabel{font-size:9px;bottom:12px}.desk:after{display:none}.officebar{font-size:11px;padding:10px}.officebar .badge{font-size:10px}.owner-login{flex-direction:column}.owner-login button{width:100%}.detail{padding:6px}.dialog{padding:14px;max-height:calc(100dvh - 12px)}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V3</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
-<main class="wrap"><nav class="quicknav" aria-label="Workspaces"><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="/command">Command</a></nav>
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V4</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="botJump" onclick="location.href=\'/bots\'">Bot Studio</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
+<main class="wrap"><nav class="quicknav" aria-label="Workspaces"><a href="/bots" style="border-color:#4ce7f3;background:#15313b;color:#b5faff">Bot Studio</a><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="/command">Command</a></nav>
 <section class="console open" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
 <div class="stats">
@@ -233,7 +238,7 @@ header h1{font-size:clamp(18px,4.5vw,28px);letter-spacing:.025em}.top-actions{ga
 <form class="chatrow" id="chatform"><input id="chatinput" maxlength="1200" placeholder="Ask this agent a question…" autocomplete="off" required><button id="send" type="submit">Send question</button></form><div class="busymsg" id="chatstatus" role="status"></div><button id="chatSignin" class="chat-signin primary" hidden>Sign in to owner controls</button></div>
 </div></div>
 <script>
-const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={},ownerSettings={};let ownerToken='';try{ownerToken=localStorage.getItem('ai_hq_owner_token')||''}catch(e){}let refreshBusy=false,chatBusy=false;
+const $=id=>document.getElementById(id);let roster=[],selected=null,historyByAgent={},ownerSettings={};let ownerToken='';try{ownerToken=localStorage.getItem('ai_hq_owner_token')||''}catch(e){}let refreshBusy=false,chatBusy=false,lastRosterSignature='';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+Number(n||0).toFixed(2);
 function person(a){return '<div class="avatar '+(a.active?'busy':'idle')+'" style="--shirt:'+a.shirt+'"><i class="hair"></i><i class="head"></i><i class="body"></i><i class="legs"></i></div>'}
@@ -294,7 +299,7 @@ $('connection').textContent=failures?'Partial data · '+failures+' source(s) una
 $('connection').className='badge '+(failures?'amber':'green');
 const events=status.events||[];
 $('feed').innerHTML=events.length?events.slice(0,14).map(e=>'<div class="event"><strong>'+esc(e.role)+'</strong> · '+esc(e.event)+'<div class="role">'+esc(e.time||e.ts||'')+'</div></div>').join(''):'<span class="muted">No recorded events yet.</span>';
-render();
+const signature=JSON.stringify(roster.map(a=>[a.id,a.state,a.active,a.summary]));if(signature!==lastRosterSignature){render();lastRosterSignature=signature;}
 if(selected){const updated=roster.find(a=>a.id===selected.id);if(updated){selected=updated;$('dstate').textContent='Current status: '+updated.state;$('ddata').textContent=JSON.stringify(updated.data,null,2)}}
 }catch(e){$('connection').textContent='Data connection issue';$('connection').className='badge red';$('feed').textContent='Could not load agent data: '+e.message}finally{refreshBusy=false}}
 function ownerHeaders(){return ownerToken?{'Authorization':'Bearer '+ownerToken}:{}}
@@ -342,3 +347,251 @@ let installPrompt=null;const installButton=document.getElementById('installApp')
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;installButton.hidden=false;});
 installButton.addEventListener('click',async()=>{if(!installPrompt){installButton.textContent='Use browser menu → Install app';return;}installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;installButton.hidden=true;});
 window.addEventListener('appinstalled',()=>{installButton.hidden=true;});</script></body></html>"""
+
+# Bot Studio: owner-configured, zero-API-cost local snapshot monitors.
+# Each bot has a persistent schedule, bounded matching rules and a result.
+BOT_DB = os.getenv("DATABASE_PATH", "/data/agent.db")
+BOT_LIMIT = 12
+BOT_TYPES = {
+    "opportunities": "Bounty opportunity watch",
+    "bids": "Local bid-record watch",
+    "assignments": "Assignment watch",
+    "payouts": "Successful payout watch",
+}
+
+class BotSpec(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    kind: Literal["opportunities", "bids", "assignments", "payouts"]
+    keyword: str = Field(default="", max_length=100)
+    min_usd: int = Field(default=0, ge=0, le=10000)
+    interval_minutes: Literal[5, 15, 30, 60] = 15
+    goal_count: int = Field(default=1, ge=1, le=100)
+    stop_on_goal: bool = False
+
+class BotSwitch(BaseModel):
+    enabled: bool
+
+def _bot_db():
+    os.makedirs(os.path.dirname(BOT_DB) or ".", exist_ok=True)
+    conn = sqlite3.connect(BOT_DB, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE IF NOT EXISTS studio_bots (
+        id TEXT PRIMARY KEY, spec_json TEXT NOT NULL, enabled INTEGER NOT NULL,
+        next_run REAL NOT NULL, last_run REAL, run_count INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT, status TEXT NOT NULL DEFAULT 'waiting'
+    )""")
+    conn.commit()
+    return conn
+
+def _bot_row(row):
+    item = dict(row)
+    item["spec"] = json.loads(item.pop("spec_json"))
+    item["result"] = json.loads(item.pop("result_json") or "null")
+    item["enabled"] = bool(item["enabled"])
+    return item
+
+def _fresh_stamp(value, minutes):
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            return False
+        return -60 <= (datetime.now(timezone.utc)-stamp).total_seconds() <= minutes*60
+    except (TypeError, ValueError):
+        return False
+
+def _bot_observe(spec):
+    from bounty_ops import state as bounty_state
+    from ops_supervisor import state as supervisor_state
+    kind = spec["kind"]
+    source = bounty_state if kind in ("opportunities", "bids") else supervisor_state
+    stamp = source.get("last_scan" if kind in ("opportunities", "bids") else "last_check")
+    if source.get("state") != "online" or not _fresh_stamp(stamp, 15):
+        return {"fresh": False, "count": None, "matches": [], "source_at": stamp,
+                "note": "Source is not online with a recent successful scan. No goal decision made."}
+    conn = _bot_db()
+    try:
+        if kind == "opportunities":
+            rows = conn.execute("""SELECT bounty_id AS ref,title,
+                COALESCE(payout_cents,budget_cents,0) AS cents, status, expires_at
+                FROM bounty_opportunities WHERE status='open' AND currency='usd'
+                AND last_seen_at=? ORDER BY cents DESC""", (stamp,)).fetchall()
+            rows = [r for r in rows if not r["expires_at"] or _bot_unexpired(r["expires_at"])]
+            note = "Matches in latest saved open listings, not verified eligibility or earnings."
+        elif kind == "bids":
+            rows = conn.execute("""SELECT bounty_id AS ref,title,payout_cents AS cents,status
+                FROM bounty_bid_attempts WHERE status='active' ORDER BY cents DESC""").fetchall()
+            note = "Locally recorded active bids; buyer-side status may differ. Not revenue."
+        elif kind == "assignments":
+            rows = conn.execute("""SELECT bounty_id AS ref,title,payout_cents AS cents,status
+                FROM ops_bounty_lifecycle WHERE status='claimed' AND payout_currency='usd'
+                ORDER BY cents DESC""").fetchall()
+            note = "Saved claimed assignments; verify current deadline and acceptance criteria."
+        else:
+            rows = conn.execute("""SELECT bounty_id AS ref,title,payout_amount_cents AS cents,
+                payout_status AS status FROM ops_bounty_lifecycle
+                WHERE payout_status='succeeded' AND payout_currency='usd' AND payout_amount_cents IS NOT NULL
+                ORDER BY cents DESC""").fetchall()
+            note = "Successful payout records, not necessarily funds available in your bank."
+    finally:
+        conn.close()
+    keyword = spec["keyword"].casefold().strip()
+    matches = [{"ref": r["ref"], "title": r["title"], "usd": round(int(r["cents"] or 0)/100,2),
+                "status": r["status"]} for r in rows
+               if int(r["cents"] or 0) >= spec["min_usd"]*100
+               and keyword in str(r["title"] or "").casefold()]
+    return {"fresh": True, "count": len(matches), "matches": matches[:15], "source_at": stamp,
+            "note": note, "matched_value_usd": round(sum(r["usd"] for r in matches),2)}
+
+def _bot_unexpired(value):
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return stamp.tzinfo is not None and stamp > datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return False
+
+def _run_studio_bot(bot_id, manual=False):
+    # Do not hold a database write transaction while reading other snapshots.
+    conn = _bot_db()
+    try:
+        row = conn.execute("SELECT * FROM studio_bots WHERE id=?", (bot_id,)).fetchone()
+        if not row:
+            return None
+        bot = _bot_row(row)
+        if not manual and (not bot["enabled"] or bot["next_run"] > time.time()):
+            return bot
+        try:
+            result = _bot_observe(bot["spec"])
+            reached = result["fresh"] and result["count"] >= bot["spec"]["goal_count"]
+            stop = reached and bot["spec"]["stop_on_goal"]
+            status = "goal reached" if reached else "monitoring" if result["fresh"] else "waiting for source"
+        except Exception:
+            result = {"fresh": False, "count": None, "matches": [],
+                      "note": "Local snapshot unavailable. Will retry on next scheduled run."}
+            stop, status = False, "waiting for source"
+        now = time.time()
+        conn.execute("""UPDATE studio_bots SET last_run=?, next_run=?,run_count=run_count+1,
+            result_json=?,status=?,enabled=CASE WHEN ? THEN 0 ELSE enabled END WHERE id=?""",
+            (now, now+bot["spec"]["interval_minutes"]*60, json.dumps(result), status, int(stop), bot_id))
+        conn.commit()
+        row = conn.execute("SELECT * FROM studio_bots WHERE id=?", (bot_id,)).fetchone()
+        return _bot_row(row) if row else None
+    finally:
+        conn.close()
+
+async def studio_worker():
+    while True:
+        conn = _bot_db()
+        try:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM studio_bots WHERE enabled=1 AND next_run<=?", (time.time(),))]
+        finally:
+            conn.close()
+        for bot_id in ids:
+            _run_studio_bot(bot_id)
+        await asyncio.sleep(30)
+
+@router.get("/api/studio/bots")
+def studio_list(request: Request):
+    require_owner(request)
+    conn = _bot_db()
+    try:
+        return {"bots": [_bot_row(r) for r in conn.execute("SELECT * FROM studio_bots ORDER BY rowid DESC")],
+                "templates": BOT_TYPES, "limit": BOT_LIMIT, "mode": "Local snapshot monitors only; no external actions or AI calls."}
+    finally:
+        conn.close()
+
+@router.post("/api/studio/bots")
+def studio_create(spec: BotSpec, request: Request):
+    require_owner(request)
+    clean = spec.model_dump()
+    clean["name"] = clean["name"].strip()
+    if not clean["name"]:
+        raise HTTPException(422, "Enter a bot name.")
+    conn = _bot_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT COUNT(*) FROM studio_bots").fetchone()[0] >= BOT_LIMIT:
+            raise HTTPException(409, "Bot limit reached. Delete an unused bot first.")
+        bot_id = uuid.uuid4().hex
+        conn.execute("INSERT INTO studio_bots(id,spec_json,enabled,next_run) VALUES(?,?,1,?)",
+                     (bot_id, json.dumps(clean), time.time()))
+        conn.commit()
+        return {"id": bot_id, "created": True}
+    finally:
+        conn.close()
+
+@router.put("/api/studio/bots/{bot_id}")
+def studio_toggle(bot_id: str, payload: BotSwitch, request: Request):
+    require_owner(request)
+    conn = _bot_db()
+    try:
+        changed = conn.execute("UPDATE studio_bots SET enabled=?,next_run=? WHERE id=?",
+                               (int(payload.enabled),time.time(),bot_id)).rowcount
+        conn.commit()
+        if not changed:
+            raise HTTPException(404, "Bot not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+@router.post("/api/studio/bots/{bot_id}/run")
+def studio_run(bot_id: str, request: Request):
+    require_owner(request)
+    result = _run_studio_bot(bot_id, manual=True)
+    if result is None:
+        raise HTTPException(404, "Bot not found.")
+    return result
+
+@router.delete("/api/studio/bots/{bot_id}")
+def studio_delete(bot_id: str, request: Request):
+    require_owner(request)
+    conn = _bot_db()
+    try:
+        changed = conn.execute("DELETE FROM studio_bots WHERE id=?", (bot_id,)).rowcount
+        conn.commit()
+        if not changed:
+            raise HTTPException(404, "Bot not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+@router.get("/bots", response_class=HTMLResponse)
+def bot_studio():
+    return r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080c1b"><title>Bot Studio · AI Headquarters</title>
+<style>
+:root{color-scheme:dark;--cyan:#4ce7f3;--green:#78efb3;--muted:#a8b2ce}*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:radial-gradient(ellipse at top right,#302044,transparent 50%),#080c1b;color:#f5f4ff;font:14px system-ui,sans-serif}
+header,main{max-width:960px;margin:auto;padding:18px}header{display:flex;justify-content:space-between;align-items:center;gap:10px}h1{margin:4px 0;font-size:28px}h2{font-size:18px;margin:0 0 12px}p{line-height:1.5}.tag{color:var(--cyan);font-size:11px;text-transform:uppercase;letter-spacing:.18em}.muted{color:var(--muted)}a{color:var(--cyan)}
+.card{background:#111a32;border:1px solid #34466c;border-radius:14px;padding:16px;margin-bottom:12px}.hero{border-color:#4b7180;background:linear-gradient(145deg,#15313b,#151a31)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.wide{grid-column:1/-1}
+label{display:block;font-weight:650;font-size:12px;color:#c2d3ee}input,select,button{font:inherit;border:1px solid #52648c;border-radius:9px;min-height:44px;padding:10px;background:#0b1226;color:white}input:not([type=checkbox]),select{width:100%;margin-top:5px}input[type=checkbox]{min-height:auto;accent-color:var(--cyan)}button{font-weight:750;cursor:pointer;background:#172345}button:disabled{opacity:.5}button.primary{background:var(--cyan);color:#0b1226;border-color:var(--cyan)}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.actions button{flex:1}.danger{color:#ff9aae}.status{color:#ffd37d;white-space:pre-wrap}.bothead{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.badge{color:var(--green);background:#152c32;padding:5px 9px;border-radius:20px;font-size:11px}.result{background:#0c1327;padding:10px;border-radius:8px;overflow-wrap:anywhere}.match{padding:8px 0;border-bottom:1px solid #34466c}.match:last-child{border:none}
+@media(max-width:560px){header,main{padding:12px}.grid{grid-template-columns:1fr}.card{padding:13px}.actions button{font-size:12px}.wide{grid-column:auto}}
+</style></head><body><header><div><div class="tag">Command Center V4</div><h1>Bot Studio</h1></div><a href="/office">← Headquarters</a></header><main>
+<section class="card hero"><h2>Build a monitoring bot</h2><p>Create a persistent worker that checks existing marketplace snapshots on your chosen schedule, counts matches and optionally pauses when it reaches its goal.</p><span class="badge">No paid model calls · No external actions</span></section>
+<section class="card" id="login"><h2>Owner sign-in</h2><form id="loginForm"><label>Owner control password<input id="password" type="password" required autocomplete="current-password" maxlength="256"></label><div class="actions"><button class="primary">Unlock Bot Studio</button></div></form><p class="muted">Same password as Headquarters. <a href="/office">Owner controls</a></p></section>
+<p id="message" class="status" role="status">Checking sign-in…</p>
+<div id="workspace" hidden><section class="card"><h2>New bot</h2><form id="createForm" class="grid">
+<label>Bot name<input id="name" required maxlength="60" placeholder="e.g. Research opportunity scout"></label>
+<label>Template<select id="kind"><option value="opportunities">Bounty opportunity watch</option><option value="bids">Local bid-record watch</option><option value="assignments">Claimed assignment watch</option><option value="payouts">Successful payout watch</option></select></label>
+<label>Title contains (optional)<input id="keyword" maxlength="100" placeholder="research"></label><label>Minimum listed / recorded USD<input id="minimum" type="number" min="0" max="10000" step="1" value="5" required></label>
+<label>Run interval<select id="interval"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
+<label>Goal: matching records<input id="goal" type="number" min="1" max="100" value="1" required></label>
+<label class="wide"><input id="stop" type="checkbox"> Pause automatically when the goal count is reached</label>
+<p class="muted wide">The goal counts matching records, not earnings. Templates use the existing scanners; they do not create arbitrary AI agents, bid, spend, or execute external actions. Up to 12 bots.</p>
+<button class="primary wide" type="submit">Create and start bot</button></form></section><section class="card"><div class="bothead"><h2>My bots</h2><button id="refreshBots">Refresh</button></div><div id="bots"></div></section><button id="logout">Sign out</button></div>
+</main><script>
+const $=id=>document.getElementById(id);let token='';try{token=localStorage.getItem('ai_hq_owner_token')||''}catch(e){}
+let busy=false;function msg(s){$('message').textContent=s}
+function locked(){token='';try{localStorage.removeItem('ai_hq_owner_token')}catch(e){}$('login').hidden=false;$('workspace').hidden=true}
+async function api(path,method='GET',body){const r=await fetch(path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json();if(r.status===401)locked();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed ('+r.status+')');return d}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function button(text,fn,cls){const b=el('button',text,cls);b.addEventListener('click',()=>action(fn));return b}
+function date(t){return t?new Date(t*1000).toLocaleString():'Not yet'}
+function render(data){const root=$('bots');root.replaceChildren();if(!data.bots.length){root.append(el('p','No bots created yet. Use the form above.','muted'));return}
+for(const b of data.bots){const card=el('article',undefined,'card'),head=el('div',undefined,'bothead');head.append(el('strong',b.spec.name),el('span',b.enabled?'Enabled':'Paused','badge'));card.append(head,el('p',data.templates[b.spec.kind]+' · every '+b.spec.interval_minutes+' min · goal '+b.spec.goal_count+' · '+b.status,'muted'),el('p','Runs: '+b.run_count+' · Last run: '+date(b.last_run)+' · Next: '+(b.enabled?date(b.next_run):'Paused'),'muted'));
+const res=b.result;if(res){const box=el('div',undefined,'result');box.append(el('strong',res.count===null?'Source unavailable':res.count+' matching records'),el('p',res.note,'muted'));for(const x of res.matches||[])box.append(el('div',(x.title||'Untitled')+' · $'+Number(x.usd).toFixed(2)+' · '+x.status,'match'));card.append(box)}
+const actions=el('div',undefined,'actions');actions.append(button('Run now',()=>api('/api/studio/bots/'+b.id+'/run','POST')),button(b.enabled?'Pause':'Resume',()=>api('/api/studio/bots/'+b.id,'PUT',{enabled:!b.enabled})),button('Delete',async()=>{if(confirm('Delete '+b.spec.name+'?'))await api('/api/studio/bots/'+b.id,'DELETE')},'danger'));card.append(actions);root.append(card)}}
+async function load(){if(!token){locked();msg('Sign in to manage your bots.');return}const d=await api('/api/studio/bots');$('login').hidden=true;$('workspace').hidden=false;render(d);msg('Owner session active · local scheduled monitors')}
+async function action(fn){if(busy)return;busy=true;try{await fn();await load()}catch(e){msg(e.message)}finally{busy=false}}
+$('loginForm').addEventListener('submit',async e=>{e.preventDefault();await action(async()=>{const d=await api('/api/owner/login','POST',{password:$('password').value});token=d.token;try{localStorage.setItem('ai_hq_owner_token',token)}catch(e){}$('password').value=''})});
+$('createForm').addEventListener('submit',async e=>{e.preventDefault();await action(async()=>{await api('/api/studio/bots','POST',{name:$('name').value,kind:$('kind').value,keyword:$('keyword').value,min_usd:Number($('minimum').value),interval_minutes:Number($('interval').value),goal_count:Number($('goal').value),stop_on_goal:$('stop').checked});$('name').value=''})});
+$('refreshBots').onclick=()=>action(async()=>{});$('logout').onclick=()=>{locked();msg('Signed out.')};action(async()=>{});setInterval(()=>{if(token&&!busy)action(async()=>{})},15000);
+</script></body></html>"""
