@@ -366,7 +366,7 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
         and not any(term in text for term in ("email", "phone", "address", "profile", "decision-maker", "contact person"))
     )
     import re
-    counts = [int(x) for x in re.findall(r"\\b(\\d{1,2})\\s+(?:distinct\\s+)?(?:brands?|businesses|companies|organizations|entries|items)\\b", text)]
+    counts = [int(x) for x in re.findall(r"\b(\d{1,2})\s+(?:distinct\s+)?(?:brands?|businesses|companies|organizations|entries|items)\b", text)]
     count = max(counts) if counts else None
     if asks_simple_list and fields_simple and count is not None and 1 <= count <= 5:
         return 15, f"Small public-name-and-website list capped at {count} entries."
@@ -383,7 +383,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
         bid_id TEXT, note TEXT, attempted_at TEXT, error TEXT)""")
     hourly_count = conn.execute(
         "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?",
-        ((datetime.now(timezone.utc).timestamp() - 3600),),
+        (datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 3600, tz=timezone.utc).isoformat(),),
     ).fetchone()[0]
     conn.close()
     if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
