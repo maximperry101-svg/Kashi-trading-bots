@@ -72,10 +72,10 @@ def watchdog_snapshot():
             name = item["worker"]
             item["stale_after_seconds"] = thresholds[name]
             age = item["age_seconds"]
-            if not item["task_alive"]:
-                item["health"] = "restarting" if _restart_counts.get(name, 0) else "not_started"
-            elif item["state"] in ("paused", "disabled", "completed"):
+            if item["state"] in ("paused", "disabled", "completed"):
                 item["health"] = "paused_by_policy"
+            elif not item["task_alive"]:
+                item["health"] = "restarting" if _restart_counts.get(name, 0) else "not_started"
             elif item["state"] in ("error", "failed"):
                 item["health"] = "error"
             elif item["state"] == "waiting_for_agent_credentials":
@@ -133,7 +133,7 @@ async def worker_supervisor(worker_factories, poll_seconds=15):
                         })
                     except Exception:
                         pass
-                    await asyncio.sleep(min(30, 2 ** min(_restart_counts[name], 4)))
+                    await asyncio.sleep(min(30, backoff_base_seconds * (2 ** min(_restart_counts[name] - 1, 4))))
                     _tasks[name] = asyncio.create_task(factory(), name=name)
             await asyncio.sleep(poll_seconds)
     finally:
