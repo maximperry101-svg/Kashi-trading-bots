@@ -332,8 +332,8 @@ async def _save_card(client: httpx.AsyncClient, key: str) -> None:
 # a hire: the buyer must accept and fund it before the agent is assigned.
 AUTO_BID_ENABLED = os.getenv("BOUNTY_AUTO_BID_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 MAX_AUTO_BID_CENTS = 10000
-MAX_AUTO_BIDS_PER_SCAN = 2
-MAX_AUTO_BIDS_PER_HOUR = 6
+MAX_AUTO_BIDS_PER_SCAN = 3
+MAX_AUTO_BIDS_PER_HOUR = 8
 MIN_TARGET_HOURLY_CENTS = 1500
 
 
