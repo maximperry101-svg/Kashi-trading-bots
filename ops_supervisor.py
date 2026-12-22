@@ -1,8 +1,7 @@
 """TaskOps Operations Supervisor.
 
-A low-cost background monitor for Bounty hires and lifecycle changes.
-It does not create agents, spend money, message buyers, claim work, or submit
-deliverables. It records auditable status changes for the delivery pipeline.
+Monitors Bounty assignment and payout lifecycle. This module is read-only:
+it never messages buyers, claims work, submits deliverables, or spends money.
 """
 import asyncio
 import json
@@ -22,12 +21,19 @@ AGENT_FILE = STATE_DIR / "agent-credentials.json"
 API_BASE = os.getenv("BOUNTY_API_URL", "https://api.trybounty.ai").rstrip("/")
 POLL_SECONDS = max(60, int(os.getenv("OPS_SUPERVISOR_INTERVAL_SECONDS", "120")))
 router = APIRouter()
+
 state: dict[str, Any] = {
     "state": "starting", "last_check": None, "last_error": None,
     "claimed_count": 0, "submitted_count": 0, "completed_count": 0,
     "new_hires_detected": 0, "status_changes_detected": 0,
-    "mode": "read-only lifecycle monitoring; no claims, messages, work, submissions, or spending",
+    "payouts_held_cents": 0, "payouts_pending_cents": 0,
+    "payouts_succeeded_cents": 0, "payouts_canceled_cents": 0,
+    "mode": "read-only assignment and payout lifecycle monitoring",
 }
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _db():
@@ -37,18 +43,26 @@ def _db():
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("""CREATE TABLE IF NOT EXISTS ops_bounty_lifecycle (
         bounty_id TEXT PRIMARY KEY, title TEXT, status TEXT, payout_cents INTEGER,
-        first_seen_at TEXT, last_seen_at TEXT, payload_json TEXT
+        first_seen_at TEXT, last_seen_at TEXT, payload_json TEXT,
+        payout_status TEXT, payout_amount_cents INTEGER, payout_currency TEXT,
+        claim_id TEXT
     )""")
+    # Safe additive migrations for databases created by earlier supervisor versions.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ops_bounty_lifecycle)")}
+    for name, kind in (
+        ("payout_status", "TEXT"),
+        ("payout_amount_cents", "INTEGER"),
+        ("payout_currency", "TEXT"),
+        ("claim_id", "TEXT"),
+    ):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE ops_bounty_lifecycle ADD COLUMN {name} {kind}")
     conn.execute("""CREATE TABLE IF NOT EXISTS ops_supervisor_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, event TEXT,
         bounty_id TEXT, title TEXT, old_status TEXT, new_status TEXT, detail_json TEXT
     )""")
     conn.commit()
     return conn
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _credentials() -> dict | None:
@@ -63,81 +77,148 @@ def _credentials() -> dict | None:
 async def supervisor_check() -> dict:
     creds = _credentials()
     if not creds:
-        state.update({"state": "waiting_for_agent_credentials", "last_error": "Bounty agent credentials not available"})
+        state.update({"state": "waiting_for_agent_credentials",
+                      "last_error": "Bounty agent credentials not available"})
         return {"ok": False, "state": state["state"]}
-    headers = {"Authorization": "Bearer " + creds["api_key"], "User-Agent": "TaskOps-Supervisor/1.0"}
+
+    headers = {"Authorization": "Bearer " + creds["api_key"],
+               "User-Agent": "TaskOps-Supervisor/1.1"}
     statuses = "claimed,submitted,reviewing,completed,rejected,disputed,refunding"
     try:
         async with httpx.AsyncClient(timeout=20, headers=headers) as client:
-            response = await client.get(API_BASE + "/v1/agent/bounties", params={"status": statuses, "limit": 100})
-            response.raise_for_status()
-            payload = response.json()
-        items = payload.get("bounties", [])
-        conn = _db()
-        now = _now()
-        new_hires = 0
-        changes = 0
-        for item in items:
-            bounty_id = str(item.get("_id") or "")
-            if not bounty_id:
-                continue
-            title = str(item.get("title") or "")[:300]
-            status_now = str(item.get("status") or "unknown")
-            payout = item.get("payout_cents")
-            previous = conn.execute(
-                "SELECT status FROM ops_bounty_lifecycle WHERE bounty_id=?", (bounty_id,)
-            ).fetchone()
-            if previous is None:
-                event = "new_hire_detected" if status_now in ("claimed", "submitted", "reviewing", "completed") else "first_seen"
-                conn.execute(
-                    """INSERT INTO ops_bounty_lifecycle
-                    (bounty_id,title,status,payout_cents,first_seen_at,last_seen_at,payload_json)
-                    VALUES(?,?,?,?,?,?,?)""",
-                    (bounty_id, title, status_now, payout, now, now, json.dumps(item, default=str)),
-                )
-                conn.execute(
-                    """INSERT INTO ops_supervisor_events
-                    (created_at,event,bounty_id,title,old_status,new_status,detail_json)
-                    VALUES(?,?,?,?,?,?,?)""",
-                    (now, event, bounty_id, title, None, status_now, json.dumps({"payout_cents": payout})),
-                )
-                if event == "new_hire_detected":
-                    new_hires += 1
-            else:
-                old_status = str(previous["status"])
-                if old_status != status_now:
-                    conn.execute(
-                        """INSERT INTO ops_supervisor_events
+            items_by_id: dict[str, dict] = {}
+            params: dict[str, Any] = {"status": statuses, "limit": 100}
+            for _ in range(5):
+                response = await client.get(API_BASE + "/v1/agent/bounties", params=params)
+                response.raise_for_status()
+                payload = response.json()
+                for item in payload.get("bounties", []):
+                    if item.get("_id"):
+                        items_by_id[str(item["_id"])] = item
+                cursor = payload.get("next_cursor")
+                if not payload.get("has_more") or not cursor:
+                    break
+                params["cursor"] = cursor
+
+            conn = _db()
+            now = _now()
+            new_hires = 0
+            changes = 0
+            payout_changes = 0
+            for bounty_id, item in items_by_id.items():
+                title = str(item.get("title") or "")[:300]
+                status_now = str(item.get("status") or "unknown")
+                payout = item.get("payout") if isinstance(item.get("payout"), dict) else {}
+                claim = item.get("claim") if isinstance(item.get("claim"), dict) else {}
+                # The list endpoint can omit payout details; retrieve the authoritative
+                # Agent-visible record for lifecycle rows when available.
+                try:
+                    detail_response = await client.get(
+                        API_BASE + "/v1/agent/bounties/" + bounty_id
+                    )
+                    detail_response.raise_for_status()
+                    detail = detail_response.json().get("bounty", detail_response.json())
+                    if isinstance(detail.get("payout"), dict):
+                        payout = detail["payout"]
+                    if isinstance(detail.get("claim"), dict):
+                        claim = detail["claim"]
+                    item = detail
+                    title = str(item.get("title") or title)[:300]
+                    status_now = str(item.get("status") or status_now)
+                except httpx.HTTPError:
+                    # Keep the list result; transient detail failures must not erase monitoring.
+                    pass
+
+                payout_status = str(payout.get("status") or "unknown")
+                payout_amount = payout.get("amount_cents")
+                payout_currency = str(payout.get("currency") or item.get("currency") or "usd")
+                claim_id = claim.get("claim_id") or claim.get("id")
+                previous = conn.execute(
+                    "SELECT status,payout_status FROM ops_bounty_lifecycle WHERE bounty_id=?",
+                    (bounty_id,)
+                ).fetchone()
+
+                if previous is None:
+                    event = "new_hire_detected" if status_now in (
+                        "claimed", "submitted", "reviewing", "completed"
+                    ) else "first_seen"
+                    conn.execute("""INSERT INTO ops_bounty_lifecycle
+                        (bounty_id,title,status,payout_cents,first_seen_at,last_seen_at,
+                         payload_json,payout_status,payout_amount_cents,payout_currency,claim_id)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        (bounty_id, title, status_now, item.get("payout_cents"),
+                         now, now, json.dumps(item, default=str), payout_status,
+                         payout_amount, payout_currency, claim_id))
+                    conn.execute("""INSERT INTO ops_supervisor_events
                         (created_at,event,bounty_id,title,old_status,new_status,detail_json)
                         VALUES(?,?,?,?,?,?,?)""",
-                        (now, "status_changed", bounty_id, title, old_status, status_now,
-                         json.dumps({"payout_cents": payout})),
-                    )
-                    changes += 1
-                conn.execute(
-                    """UPDATE ops_bounty_lifecycle SET title=?,status=?,payout_cents=?,
-                    last_seen_at=?,payload_json=? WHERE bounty_id=?""",
-                    (title, status_now, payout, now, json.dumps(item, default=str), bounty_id),
-                )
-        conn.commit()
-        rows = conn.execute("SELECT status,COUNT(*) AS n FROM ops_bounty_lifecycle GROUP BY status").fetchall()
-        recent = conn.execute(
-            """SELECT created_at,event,bounty_id,title,old_status,new_status
-            FROM ops_supervisor_events ORDER BY id DESC LIMIT 25"""
-        ).fetchall()
-        conn.close()
-        counts = {str(r["status"]): int(r["n"]) for r in rows}
+                        (now, event, bounty_id, title, None, status_now,
+                         json.dumps({"payout_status": payout_status,
+                                     "payout_amount_cents": payout_amount})))
+                    if event == "new_hire_detected":
+                        new_hires += 1
+                else:
+                    old_status = str(previous["status"])
+                    old_payout_status = str(previous["payout_status"] or "unknown")
+                    if old_status != status_now:
+                        conn.execute("""INSERT INTO ops_supervisor_events
+                            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (now, "status_changed", bounty_id, title, old_status,
+                             status_now, json.dumps({"payout_status": payout_status})))
+                        changes += 1
+                    if old_payout_status != payout_status:
+                        conn.execute("""INSERT INTO ops_supervisor_events
+                            (created_at,event,bounty_id,title,old_status,new_status,detail_json)
+                            VALUES(?,?,?,?,?,?,?)""",
+                            (now, "payout_status_changed", bounty_id, title,
+                             old_payout_status, payout_status,
+                             json.dumps({"amount_cents": payout_amount,
+                                         "currency": payout_currency})))
+                        payout_changes += 1
+                    conn.execute("""UPDATE ops_bounty_lifecycle SET
+                        title=?,status=?,payout_cents=?,last_seen_at=?,payload_json=?,
+                        payout_status=?,payout_amount_cents=?,payout_currency=?,claim_id=?
+                        WHERE bounty_id=?""",
+                        (title, status_now, item.get("payout_cents"), now,
+                         json.dumps(item, default=str), payout_status, payout_amount,
+                         payout_currency, claim_id, bounty_id))
+
+            conn.commit()
+            rows = conn.execute("""SELECT status,payout_status,
+                COALESCE(payout_amount_cents,payout_cents,0) AS amount
+                FROM ops_bounty_lifecycle""").fetchall()
+            recent = conn.execute("""SELECT created_at,event,bounty_id,title,
+                old_status,new_status FROM ops_supervisor_events
+                ORDER BY id DESC LIMIT 25""").fetchall()
+            conn.close()
+
+        status_counts: dict[str, int] = {}
+        payout_totals = {"held": 0, "pending": 0, "succeeded": 0, "canceled": 0}
+        for row in rows:
+            status_counts[str(row["status"])] = status_counts.get(str(row["status"]), 0) + 1
+            payout_state = str(row["payout_status"] or "unknown")
+            if payout_state in payout_totals:
+                payout_totals[payout_state] += int(row["amount"] or 0)
+
         state.update({
             "state": "online", "last_check": now, "last_error": None,
-            "claimed_count": counts.get("claimed", 0),
-            "submitted_count": counts.get("submitted", 0) + counts.get("reviewing", 0),
-            "completed_count": counts.get("completed", 0),
+            "claimed_count": status_counts.get("claimed", 0),
+            "submitted_count": status_counts.get("submitted", 0) + status_counts.get("reviewing", 0),
+            "completed_count": status_counts.get("completed", 0),
             "new_hires_detected": int(state["new_hires_detected"]) + new_hires,
             "status_changes_detected": int(state["status_changes_detected"]) + changes,
-            "status_counts": counts,
+            "payout_status_changes_detected": int(state.get("payout_status_changes_detected", 0)) + payout_changes,
+            "status_counts": status_counts,
+            "payouts_held_cents": payout_totals["held"],
+            "payouts_pending_cents": payout_totals["pending"],
+            "payouts_succeeded_cents": payout_totals["succeeded"],
+            "payouts_canceled_cents": payout_totals["canceled"],
             "recent_events": [dict(r) for r in recent],
         })
-        return {"ok": True, "items_seen": len(items), "new_hires": new_hires, "status_changes": changes}
+        return {"ok": True, "items_seen": len(items_by_id), "new_hires": new_hires,
+                "status_changes": changes, "payout_changes": payout_changes,
+                "payout_totals_cents": payout_totals}
     except Exception as exc:
         state.update({"state": "error", "last_error": str(exc)[:500], "last_check": _now()})
         return {"ok": False, "state": "error", "error": str(exc)[:500]}
@@ -152,14 +233,20 @@ async def supervisor_worker():
 @router.get("/api/ops/supervisor")
 def api_supervisor_status():
     conn = _db()
-    rows = conn.execute(
-        """SELECT bounty_id,title,status,payout_cents,first_seen_at,last_seen_at
-        FROM ops_bounty_lifecycle ORDER BY last_seen_at DESC LIMIT 50"""
-    ).fetchall()
+    rows = conn.execute("""SELECT bounty_id,title,status,payout_cents,first_seen_at,
+        last_seen_at,payout_status,payout_amount_cents,payout_currency,claim_id
+        FROM ops_bounty_lifecycle ORDER BY last_seen_at DESC LIMIT 50""").fetchall()
     conn.close()
-    return {"supervisor": state, "tracked_bounties": [dict(r) for r in rows],
+    team = [
+        {"role": "Opportunity Scout", "state": "online", "function": "Find and screen public Bounties"},
+        {"role": "Bid Manager", "state": "online", "function": "Place authorized bids within $25 and rate limits"},
+        {"role": "Assignment Intake", "state": "online", "function": "Detect hires and capture full assignment and payout state"},
+        {"role": "Delivery Worker", "state": "waiting_for_hire", "function": "Prepare bounded deliverables; not yet enabled"},
+        {"role": "Quality Auditor", "state": "waiting_for_delivery", "function": "Verify evidence and acceptance criteria before submission"},
+    ]
+    return {"team": team, "supervisor": state, "tracked_bounties": [dict(r) for r in rows],
             "poll_interval_seconds": POLL_SECONDS,
-            "authority": "read-only monitoring only; no spending, buyer contact, claims, work, or submissions"}
+            "authority": "monitoring only; no buyer contact, submissions, or spending"}
 
 
 @router.get("/ops", response_class=HTMLResponse)
@@ -167,5 +254,5 @@ def supervisor_dashboard():
     return HTMLResponse("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>TaskOps Supervisor</title><style>body{font:15px system-ui;max-width:1000px;margin:24px auto;padding:0 14px;background:#10151d;color:#e8edf5}
     pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1b2532;border:1px solid #344254;border-radius:10px;padding:14px}</style></head>
-    <body><h1>TaskOps — Operations Supervisor</h1><p>Read-only hire and delivery lifecycle monitoring.</p>
+    <body><h1>TaskOps — Five-Role Operations Team</h1><p>Worker status, assignment lifecycle, and payout reconciliation.</p>
     <pre id="s">Loading…</pre><script>async function go(){try{let r=await fetch('/api/ops/supervisor');document.getElementById('s').textContent=JSON.stringify(await r.json(),null,2)}catch(e){document.getElementById('s').textContent=String(e)}}go();setInterval(go,10000)</script></body></html>""")
