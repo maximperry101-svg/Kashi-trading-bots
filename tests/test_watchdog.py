@@ -17,7 +17,7 @@ class WatchdogTests(unittest.TestCase):
         async def exits():
             calls["count"] += 1
         async def run():
-            task = asyncio.create_task(watchdog.worker_supervisor({"test_worker": exits}, poll_seconds=0.02))
+            task = asyncio.create_task(watchdog.worker_supervisor({"test_worker": exits}, poll_seconds=0.02, backoff_base_seconds=0.01))
             await asyncio.sleep(0.12)
             task.cancel()
             try:
