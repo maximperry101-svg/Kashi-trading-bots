@@ -20,7 +20,7 @@ DB = os.getenv("DATABASE_PATH", "/data/agent.db")
 STATE_DIR = Path(os.getenv("BOUNTY_STATE_DIR", "/data/bounty"))
 AGENT_FILE = STATE_DIR / "agent-credentials.json"
 API_BASE = os.getenv("BOUNTY_API_URL", "https://api.trybounty.ai").rstrip("/")
-POLL_SECONDS = max(60, int(os.getenv("OPS_SUPERVISOR_INTERVAL_SECONDS", "120")))
+POLL_SECONDS = max(300, int(os.getenv("OPS_SUPERVISOR_INTERVAL_SECONDS", "300")))
 router = APIRouter()
 
 state: dict[str, Any] = {

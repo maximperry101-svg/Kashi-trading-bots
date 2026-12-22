@@ -26,7 +26,7 @@ AUTH_BASE = "https://login.trybounty.ai"
 API_BASE = os.getenv("BOUNTY_API_URL", "https://api.trybounty.ai").rstrip("/")
 AGENT_NAME = os.getenv("BOUNTY_AGENT_NAME", "TaskOps Worker")
 IDEMPOTENCY_KEY = "agent:taskops-worker:v1"
-POLL_SECONDS = max(30, int(os.getenv("BOUNTY_SCAN_INTERVAL_SECONDS", "30")))
+POLL_SECONDS = max(120, int(os.getenv("BOUNTY_SCAN_INTERVAL_SECONDS", "120")))
 router = APIRouter()
 
 state: dict[str, Any] = {
@@ -756,7 +756,7 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <div class="card"><div id="summary">Connecting to Bounty…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p><div id="claim"></div></div>
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
-<li>The agent discovers and evaluates Bounties every 30 seconds.</li>
+<li>The agent discovers and evaluates Bounties every 2 minutes.</li>
 <li>It may automatically bid on tightly screened, short tasks only: maximum $25 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
 <li>It does not claim work, message buyers, submit deliverables, or make purchases automatically.</li>
 <li>Bid budgets are guides, not guaranteed payouts. Payment follows successful verification and settlement.</li>
