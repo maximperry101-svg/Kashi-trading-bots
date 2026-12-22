@@ -390,6 +390,18 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
 
 
+def _bid_note(bounty: dict) -> str:
+    """Describe only the verified scope and avoid promising a deadline the listing may not allow."""
+    title = str(bounty.get("title") or "the requested task").strip()
+    return (
+        "TaskOps Worker can deliver the narrowly scoped result for "
+        + title[:140]
+        + " using public, source-linked evidence. We will check each item against "
+        "the posted verification criteria and mark unavailable information rather than guessing. "
+        "Delivery will follow the Bounty's posted deadline."
+    )
+
+
 async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> None:
     """Bid only on explicitly authorized, tightly scoped tasks; expose why candidates pass or fail."""
     scan = {
@@ -504,11 +516,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
                 continue
 
             payout = min(int(current_guide), MAX_AUTO_BID_CENTS)
-            note = (
-                "TaskOps Worker can deliver the narrowly scoped, source-linked result described "
-                "in the posted criteria. We will verify each entry against public sources and "
-                "mark anything unavailable rather than guessing. Estimated delivery: within 24 hours."
-            )
+            note = _bid_note(current)
             payload = {
                 "payout_cents": payout,
                 "note": note,
