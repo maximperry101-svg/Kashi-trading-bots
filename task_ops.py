@@ -300,14 +300,10 @@ async def scan_taskmarket() -> dict:
         eligible = 0
         for task in collected.values():
             item = _classify(task)
-            expiry = item.get("expires_at")
-            if expiry:
-                try:
-                    exp = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
-                    if exp <= datetime.now(timezone.utc):
-                        continue
-                except ValueError:
-                    pass
+            # Apply the same strict status/expiry gate used by the live status
+            # endpoint. Malformed expiry values must never become bid candidates.
+            if not _is_current_open_task(item.get("status"), item.get("expires_at")):
+                continue
             eligible += 1
             conn.execute(
                 """INSERT INTO task_opportunities (
