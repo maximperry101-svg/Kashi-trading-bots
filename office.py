@@ -95,7 +95,7 @@ def pwa_manifest():
     return HTMLResponse(
         content=json.dumps({
             "id": "/office", "name": "AI Headquarters — Vice City", "short_name": "AI HQ",
-            "description": "AI agent operations command center", "start_url": "/office",
+            "description": "AI agent operations command center", "start_url": "/daycrew",
             "scope": "/", "display": "standalone", "background_color": "#080c1b",
             "theme_color": "#080c1b", "orientation": "any",
             "icons": [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
@@ -198,7 +198,7 @@ body{background:radial-gradient(ellipse at top right,#172a2a,transparent 50%),va
 @media(max-width:600px){header{position:static;padding:12px}.top-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}.top-actions button{min-width:0;font-size:12px}.wrap{padding:10px}.quicknav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.quicknav a{min-height:44px}.command-desk,.console,.org-root{padding:12px}.agent-workspace{padding:14px;max-height:calc(100dvh - 12px)}.agent-tabs button{font-size:12px}.cmd-row{flex-direction:row}.cmd-row input{width:0}.cmd-row button{padding:10px;font-size:12px}.org-branches .desk{min-height:80px}.org-root .org-exec h2{font-size:19px}#teamWorkspace,#commandDesk,#ownerPanel{scroll-margin-top:12px}}
 </style></head><body>
 <header><div><div class="eyebrow">AI operations · executive workspace</div><h1>AI Headquarters</h1><div class="version">VICE CITY · COMMAND CENTER V6</div></div><div class="top-actions"><button id="ownerJump" class="primary">Owner controls</button><button id="commandJump">Commands</button><button id="teamJump">Team</button><button id="botJump">Bot Studio</button><button id="consoleBtn" class="console-toggle" aria-expanded="true">Overview ▴</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
-<main class="wrap"><noscript><p class="owner-alert">JavaScript is unavailable. Open this app in Chrome to use live controls.</p></noscript><nav class="quicknav" aria-label="Workspaces"><a href="/preview">Office preview</a><a href="#teamWorkspace">Team</a><a href="/bots" style="border-color:#4ce7f3;background:#15313b;color:#b5faff">Bot Studio</a><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="#commandDesk">Command desk</a></nav>
+<main class="wrap"><noscript><p class="owner-alert">JavaScript is unavailable. Open this app in Chrome to use live controls.</p></noscript><nav class="quicknav" aria-label="Workspaces"><a href="/daycrew">Daycrew</a><a href="#teamWorkspace">Team</a><a href="/bots" style="border-color:#4ce7f3;background:#15313b;color:#b5faff">Bot Studio</a><a href="/bounty">Bounty &amp; bids</a><a href="/tasks">Opportunities</a><a href="/ops">Assignments</a><a href="/watchdog">Health</a><a href="#commandDesk">Command desk</a></nav>
 <section class="command-desk" id="commandDesk" aria-label="Executive command desk"><div class="command-top"><div><div class="eyebrow">Executive authority</div><h2>Command desk</h2></div><span class="badge" id="cmdLock">Owner sign-in required</span></div><p class="muted">Issue real, supported operating commands. No paid AI calls, shell access or unrestricted external actions.</p><form id="commandForm"><label for="commandInput" class="sr-only">Enter an operating command</label><div class="cmd-row"><input id="commandInput" required maxlength="180" placeholder="e.g. status, revenue, pause Morgan"><button class="primary" id="commandSend" type="submit">Execute</button></div></form><div class="cmd-chips"><button type="button" data-command="status">Status</button><button type="button" data-command="revenue">Revenue</button><button type="button" data-command="list bots">My bots</button><button type="button" data-command="help">Commands</button></div><div id="commandResult" class="command-result" role="status" aria-live="polite">Ready. Sign in with your owner password to execute commands.</div><button type="button" id="cmdLogin" hidden>Unlock owner controls</button><details><summary>Recent command history</summary><div id="commandHistory" class="muted">Sign in to view.</div></details></section><section class="console open" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
 <div class="stats">
@@ -771,3 +771,99 @@ $('copy').onclick=()=>copy($('output').textContent);$('prompt').onclick=()=>copy
 $('download').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('output').textContent],{type:'text/plain'}));a.download='daycrew-draft.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
 $('clear').onclick=()=>{if(confirm('Clear this office and all drafts?')){try{localStorage.removeItem(key)}catch{}location.reload()}};draw()
 </script></html>""", headers={"Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
+
+@router.get("/daycrew", response_class=HTMLResponse)
+def daycrew_office():
+    return HTMLResponse(r"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="manifest" href="/manifest.webmanifest"><title>Daycrew · My office</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101124;color:#faf7ff;font:16px/1.5 system-ui,sans-serif}main{max-width:1040px;padding:20px;margin:auto}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{margin-bottom:26px}b{font-size:22px;letter-spacing:-1px}b i{color:#69eed3}small,aside,p{color:#c3c4dd}small,.tag{font: bold 11px monospace;letter-spacing:1.4px;text-transform:uppercase}.tag{color:#72f3d7}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(32px,5vw,52px);letter-spacing:-.05em;line-height:1.05;margin-top:12px;overflow-wrap:anywhere}h2{letter-spacing:-.04em;font-size:23px}section,article{border:1px solid #383955;border-radius:22px;background:#1b1c35;padding:22px}.hero{background:linear-gradient(115deg,#252043,#352552);display:grid;grid-template-columns:1.3fr 1fr;align-items:center;overflow:hidden}.hero svg{width:100%;max-height:215px}.grid{display:grid;grid-template-columns: .95fr 1.2fr;gap:16px;margin:16px 0}button,input,textarea,select{font:inherit;color:inherit;border-radius:12px;border:1px solid #484968;padding:12px;background:#12142a;min-width:0;max-width:100%}input,textarea,select{width:100%;margin:5px 0 14px}textarea{resize:vertical}label{font-size:14px;font-weight:600}button{cursor:pointer;min-height:45px;font-weight:650;font-size:14px}button:hover,button[aria-pressed=true]{border-color:#73efd7;background:#233e49}button:focus-visible,input:focus,textarea:focus,select:focus{outline:3px solid #ffd389}.go,.go:hover{background:#78f4da;color:#12142a;width:100%;border:none}.crew{display:grid;gap:9px;margin:16px 0}.crew button{display:flex;align-items:center;text-align:left;gap:12px;width:100%}.face{background:#ffbca6;color:#24223b;border-radius:50%;display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;font-size:19px}.crew button:nth-child(2) .face{background:#c0b1fc}.crew button:nth-child(3) .face{background:#8fe9ee}em{font-style:normal;color:#c3c4dd;font-size:13px;display:block;font-weight:400}.crew button[aria-pressed=true]:after{content:'✓';color:#78f4da;margin-left:auto}aside{font-size:13px}#output{white-space:pre-wrap;overflow-wrap:anywhere;background:#111429;padding:18px;border-radius:14px;margin:14px 0}#result{margin-top:16px}dialog{background:#1b1c35;border:1px solid #68688c;color:white;border-radius:22px;width:min(92%,440px);padding:24px}dialog::backdrop{background:#060717cc}footer{text-align:center;color:#afb1ce;font-size:13px;padding:12px} @media(max-width:680px){main{padding:13px}.hero,.grid{grid-template-columns:1fr}.hero svg{height:120px;grid-row:1}.hero,article,section{padding:17px}header{margin-bottom:14px}.grid{gap:12px}.row button{flex:auto}}
+
+a{color:#87f6dc}main{max-width:980px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:12px 0}.stats div{background:#232440;border-radius:15px;padding:14px;min-width:0}.stats b{display:block;font-size:26px;overflow-wrap:anywhere}.stats div:last-child{color:#75f1d7}.stats small{letter-spacing:.5px}.grid>*{min-width:0}#log p,#detail,#notice{white-space:pre-wrap;overflow-wrap:anywhere}#log p{padding:14px;background:#10132a;border-radius:14px}#log p.mine{background:#303452;color:#fff}#log{max-height:340px;overflow:auto}#detail{margin:12px 0;font-size:15px}#notice{color:#ffd6a6}button:disabled{opacity:.55}.hero svg{max-height:160px}h1{font-size:34px}.crew button{scroll-margin-top:12px}#desk{scroll-margin-top:12px}summary{cursor:pointer;padding:12px 0}.hero{padding:20px}#lock{font-size:13px}.row a{font-size:14px}button{touch-action:manipulation}#report{margin-top:12px}#report p{font-size:14px}header{margin-bottom:14px}@media(max-width:680px){.stats{grid-template-columns:1fr 1fr}.hero svg{height:92px}.stats b{font-size:23px}.hero{grid-template-columns:1fr}.hero h1{font-size:28px}header b{font-size:20px}}
+</style><body><main><header><b><i>◢◢</i> Daycrew</b><button id="lock">Owner sign in</button></header>
+<section class="hero"><div><span class="tag">My office · Bounty</span><h1 id="title">Revenue team</h1><p id="mission">Win the first paid assignment</p><button id="edit">Edit office</button></div>
+<svg viewBox="0 0 360 200" aria-hidden="true"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdc91"/><stop offset="1" stop-color="#ff6398"/></linearGradient><g id="desk"><path fill="#171937" d="M0 42l48-22 57 26-48 23z"/><path fill="#967ef6" d="M0 42l57 26v30L0 72z"/><path fill="#564693" d="M57 68l48-22v30L57 98z"/><path fill="#82f4df" d="M58 22l34 14v-24L58 0z"/><circle cx="30" cy="25" r="12" fill="#ffceac"/><path d="M18 25q0-23 23-9l1 6-13-4-4 8z" fill="#24203b"/><path fill="currentColor" d="M12 49q2-24 24-13l17 14-8 8-10-7v9z"/></g></defs><circle fill="url(#sky)" cx="186" cy="75" r="68"/><path stroke="#362552" stroke-width="5" d="M110 78h150M110 92h150M110 106h150"/><path fill="#1b1b3d" d="M7 128V71h29v19h26V42h25v64h26V79h32v45h91V92h33V57h17V36h18v71h12V62h31v66z"/><path fill="#56458b" d="M4 120l169-57 180 58-171 78z"/><use href="#desk" x="29" y="58" color="#ffd28f"/><use href="#desk" x="221" y="58" color="#ff92b6"/><use href="#desk" x="125" y="96" color="#75e7ce"/></svg></section>
+<div class="stats"><div><small>Tasks seen</small><b id="seen">—</b></div><div><small>Bids placed</small><b id="bids">—</b></div><div><small>Active jobs</small><b id="jobs">—</b></div><div><small>Payout records</small><b id="paid">—</b></div></div>
+<div class="row"><aside id="sync" role="status">Checking your office…</aside><button id="refresh">Refresh</button></div>
+<section id="report"><span class="tag">Next step</span><h2 id="focus">Checking assignments…</h2><p id="reason"></p><button id="review">Review with Jordan ↓</button></section>
+<div class="grid"><article><h2>Your team</h2><aside>Choose a desk to see its latest work.</aside><div class="crew" id="crew"></div>
+<details><summary>Paper trading · simulation</summary><div class="crew" id="lab"></div></details>
+<div class="row"><a href="/bots">Bot Studio</a><a href="/hq">Full controls</a><a href="/preview">Draft tools</a></div></article>
+<article id="desk"><span class="tag" id="role"></span><h2 id="name"></h2><aside id="stamp"></aside><div id="detail"></div>
+<div class="row"><button id="change" hidden></button><button id="ask">Suggest a question</button></div>
+<hr style="border:1px solid #333556;margin:18px 0"><div id="log" aria-live="polite"></div>
+<form id="chat"><label id="label" for="question">Ask your team</label><textarea rows="3" id="question" maxlength="1200" required placeholder="What needs my attention?"></textarea><button id="send" class="go">Sign in to chat</button></form>
+<aside style="margin-top:10px">AI replies use your existing API budget. Chat gives advice only. Nothing is sent to buyers.</aside><p role="status" id="notice"></p></article></div>
+<footer>Checks every minute while open · Counts are recorded activity, not a bank balance.</footer></main>
+<dialog id="login"><form id="auth"><h2>Owner access</h2><p>Use your existing HQ owner password.</p><label>Password<input id="password" type="password" autocomplete="current-password" required></label><p id="error" role="alert"></p><div class="row"><button type="button" id="cancel">Cancel</button><button>Sign in</button></div></form></dialog>
+<dialog id="settings"><form id="custom"><h2>Personalize your office</h2><label>Office name<input id="company" maxlength="55" required></label><label>Team goal<textarea id="goal" maxlength="200" required></textarea></label><p>Saved on this device. The goal gives context to AI chat and does not change worker permissions.</p><div class="row"><button id="back" type="button">Cancel</button><button>Save</button></div></form></dialog>
+<script>
+const $=id=>document.getElementById(id),put=(id,t)=>$(id).textContent=t,tokenKey='ai_hq_owner_token',get=k=>{try{return localStorage.getItem(k)}catch{return null}};
+const team=[
+['Morgan','Opportunity scout','market-scout','Which opportunities fit our goal? List the strongest evidence and any missing requirements.'],
+['Jordan','Bounty bids','bounty-bidder','Explain why the latest scan did or did not produce new bids. What one change would you test without increasing spend?'],
+['Taylor','Jobs & payouts','supervisor','What work is assigned, what is due, and which payouts can you verify?'],
+...['Avery','Blake','Cameron','Devon'].map((n,i)=>[n,['Fundamentals','Contract rules','Quantitative analysis','Contrarian review'][i],'trader_'+['fundamentals','rules','quant','contrarian'][i],'Summarize your paper-only findings and uncertainties.'])];
+let token=get(tokenKey)||'',current=1,focus=1,loading=false,busy=false,records=[],controls={},threads=team.map(()=>[]),drafts=team.map(()=>''),epoch=0;
+const buttons=team.map(([name,role],i)=>{let b=document.createElement('button');b.innerHTML='<span class="face">'+name[0]+'</span><span>'+name+'<em>'+role+'</em><em></em></span>';b.onclick=()=>choose(i);$(i<3?'crew':'lab').append(b);return b});
+const date=x=>Number.isFinite(Date.parse(x))?new Date(x).toLocaleString():'Unknown',fresh=x=>{let d=Date.now()-Date.parse(x);return d>=-60000&&d<900000},num=x=>Number.isFinite(x)?x:'—';
+function render(){
+ buttons.forEach((b,i)=>{b.setAttribute('aria-pressed',i===current);b.querySelector('em:last-child').textContent=state(i)});
+ const [name,role,id]=team[current],r=records[current]||{};
+ put('name',name);put('role',role);put('stamp',state(current)+' · Last check '+date(r.at));put('detail',r.summary||'Waiting for data');
+ let enabled=controls[id]?.enabled;
+ $('change').hidden=!token||typeof enabled!=='boolean'||(current>2&&!enabled);
+ put('change',(enabled?'Pause ':'Resume ')+name);$('change').disabled=busy;
+ put('lock',token?'Lock office':'Owner sign in');put('label','Ask '+name);
+ put('send',busy?'Working…':token?'Send to '+name+' →':'Sign in to chat');$('send').disabled=busy;$('lock').disabled=busy;
+}
+function state(i){let c=controls[team[i][2]],r=records[i];return c?.enabled===false?'Paused by owner':c?.research===false?'Research off':!r?.state?'Status unavailable':i<3&&!fresh(r.at)?'Check overdue or unknown':r.state}
+function showLog(){let box=$('log');box.replaceChildren();for(let item of threads[current]){let p=document.createElement('p');p.className=item.role==='user'?'mine':'';p.textContent=item.content;box.append(p)}box.scrollTop=box.scrollHeight}
+function choose(i){drafts[current]=$('question').value;current=i;$('question').value=drafts[i];put('notice','');render();showLog();$('desk').scrollIntoView({block:'start'})}
+async function api(path,data){const r=await fetch('/api/'+path,{cache:'no-store',signal:AbortSignal.timeout(data?45000:10000),...(data?{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)}:{})});let j=await r.json();if(!r.ok){if(r.status===401&&path!=='owner/login'&&data)lock();throw Error(typeof j.detail==='string'?j.detail:'Request failed ('+r.status+')')}return j}
+async function refresh(){
+ if(loading)return;loading=true;$('refresh').disabled=true;
+ try{
+ let responses=await Promise.allSettled(['status','bounty/status','taskops/status','ops/supervisor'].map(p=>api(p)));
+ let [s,b,t,o]=responses.map(x=>x.value||{}),a=b.agent||b,q=b.work_queue||{},m=t.status||t,v=o.supervisor||o,scan=a.bid_scan||{};
+ controls=s.controls||{};
+ let details=Object.entries(scan.skipped||{}).map(([why,n])=>n+' · '+why).join('\n');
+ let titles=(t.tasks||[]).slice(0,5).map(x=>x.title||x.name).filter(Boolean);
+ let jobs=(q.assignments||[]).slice(0,4).map(x=>x.title+' · '+x.status);
+ const verified=v.state==='online'&&fresh(v.last_check)&&Number.isFinite(v.payouts_succeeded_cents);
+ put('seen',num(a.tasks_seen));put('bids',num(a.bids_placed));put('jobs',num(q.active_assignments));put('paid',verified?'$'+(v.payouts_succeeded_cents/100).toFixed(2):'—');
+ records=[{state:m.state,at:m.last_scan,summary:titles.join('\n')||'No task titles returned by the scout.',data:{state:m.state,last_scan:m.last_scan,titles}},
+ {state:a.state,at:a.last_scan,summary:'Latest scan · '+num(scan.eligible_count)+' eligible · '+num(scan.placed)+' new bids\n'+details,data:{state:a.state,last_scan:a.last_scan,bids:a.bids_placed,scan}},
+ {state:v.state,at:v.last_check,summary:'Hires detected · '+num(v.new_hires_detected)+'\nCompleted · '+num(v.completed_count)+'\nQueue sync · '+date(q.last_sync)+'\n'+jobs.join('\n')+(verified?'':'\nPayouts unverified.'),data:{last_check:v.last_check,hires:v.new_hires_detected,completed:v.completed_count,payouts_cents:verified?v.payouts_succeeded_cents:null,jobs,queue_sync:q.last_sync}},
+ ...team.slice(3).map(([n,role,id])=>{let x=(s.agents||[]).find(y=>y.agent===id);return {state:x?s.status?.state:null,at:x?.last_run||x?.updated_at,summary:x?'Simulation only · '+(x.status||s.status?.current_task||role):'No paper report available.',data:x||{}}})];
+ let note;
+ if(q.active_assignments>0)note=[2,'Review assigned work',jobs.join('\n')||'Open the assignment desk to check deadlines.'];
+ else if(!fresh(q.last_sync)||!Number.isFinite(q.active_assignments))note=[2,'Verify the job queue','The assignment count is missing or older than 15 minutes.'];
+ else if(!fresh(a.last_scan)||a.error||controls['bounty-bidder']?.enabled===false)note=[1,'Check the bid worker','Review its status before relying on the recorded totals.'];
+ else if(scan.placed===0)note=[1,'No new bids on the latest scan',num(scan.eligible_count)+' eligible out of '+num(scan.candidate_count)+' checked. Review the reasons below before changing limits.'];
+ else note=[1,'Review bid activity','Latest scan · '+num(scan.placed)+' bids placed. Only assigned jobs count as work.'];
+ focus=note[0];put('focus',note[1]);put('reason',note[2]);put('review','Review with '+team[focus][0]+' ↓');
+ let failures=responses.filter(x=>x.status==='rejected').length;
+ put('sync',(failures?failures+' sources unavailable · ':'Checked ')+new Date().toLocaleTimeString());render()
+ }catch{put('sync','Could not update. Previous numbers may be stale.');put('focus','Refresh required');put('reason','Data format unavailable.')}finally{loading=false;$('refresh').disabled=false}}
+$('refresh').onclick=refresh;$('review').onclick=()=>choose(focus);
+function lock(){epoch++;token='';try{localStorage.removeItem(tokenKey)}catch{}threads=team.map(()=>[]);drafts=team.map(()=>'');$('question').value='';showLog();render()}
+function login(){put('error','');$('login').showModal()}
+$('lock').onclick=()=>token?lock():login();$('cancel').onclick=()=>$('login').close();$('login').onclose=()=>{$('password').value=''};
+$('auth').onsubmit=async e=>{e.preventDefault();let btn=e.submitter;btn.disabled=true;try{let d=await api('owner/login',{password:$('password').value});if(!$('login').open)return;token=d.token;$('login').close();put('notice','Unlocked for this page.');render()}catch(err){put('error',err.message)}finally{btn.disabled=false}};
+$('change').onclick=async()=>{let [name,,id]=team[current],command=(controls[id]?.enabled?'pause ':'resume ')+name;
+ if(!confirm('Confirm '+command+'? This changes the live worker using existing permissions. An in-progress cycle may finish.'))return;
+ busy=true;render();try{let r=await api('office/commands',{command,confirm_change:true});put('notice',r.message);await refresh()}catch(e){put('notice',e.message+' Check status before retrying.')}finally{busy=false;render()}};
+$('ask').onclick=()=>{if(!$('question').value||confirm('Replace your draft?'))$('question').value=team[current][3];$('question').focus()};
+$('chat').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!token)return login();
+ let i=current,msg=$('question').value.trim(),version=epoch;if(!msg)return;
+ busy=true;render();put('notice','');
+ try{let r=await api('office/chat',{agent_id:team[i][2],message:msg,history:threads[i].slice(-6),context:{goal:$('mission').textContent,source:records[i]?.data||{},status:state(i)}});
+ if(version!==epoch)return;
+ threads[i].push({role:'user',content:msg},{role:'assistant',content:r.answer});if(current===i){if($('question').value.trim()===msg)$('question').value='';showLog()}else{drafts[i]='';put('notice','Reply ready from '+team[i][0])}
+ }catch(err){put('notice',team[i][0]+': '+err.message)}finally{busy=false;render()}};
+$('edit').onclick=()=>{$('company').value=$('title').textContent;$('goal').value=$('mission').textContent;$('settings').showModal()};
+$('back').onclick=()=>$('settings').close();
+$('custom').onsubmit=e=>{e.preventDefault();let n=$('company').value.trim(),g=$('goal').value.trim();if(!n||!g)return;put('title',n);put('mission',g);try{localStorage.setItem('dc.name',n);localStorage.setItem('dc.goal',g)}catch{alert('Settings last only until reload.')}$('settings').close()};
+if(get('dc.name'))put('title',get('dc.name'));if(get('dc.goal'))put('mission',get('dc.goal'));
+if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});render();refresh();setInterval(()=>{if(!document.hidden)refresh()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+</script></body></html>""", headers={"Cache-Control":"no-store", "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; img-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
