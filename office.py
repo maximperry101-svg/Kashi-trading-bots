@@ -65,10 +65,41 @@ async def office_agent_chat(payload: AgentChatRequest):
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Agent reply failed: " + str(exc)[:240])
 
+@router.get("/manifest.webmanifest")
+def pwa_manifest():
+    return HTMLResponse(
+        content=json.dumps({
+            "id": "/office", "name": "AI Headquarters — Vice City", "short_name": "AI HQ",
+            "description": "AI agent operations command center", "start_url": "/office",
+            "scope": "/", "display": "standalone", "background_color": "#080c1b",
+            "theme_color": "#080c1b", "orientation": "any",
+            "icons": [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+        }),
+        media_type="application/manifest+json", headers={"Cache-Control": "no-cache"}
+    )
+
+@router.get("/app-icon.svg")
+def pwa_icon():
+    return HTMLResponse(content="""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#171b45"/><stop offset="1" stop-color="#080c1b"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#g)"/><path d="M64 354h384" stroke="#ff4fc8" stroke-width="12" stroke-linecap="round"/><path d="M96 310l80-170 80 170M132 236h88" fill="none" stroke="#4ce7f3" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/><path d="M288 180h112M344 180v130M288 310h112" fill="none" stroke="#ffd37d" stroke-width="22" stroke-linecap="round"/><circle cx="256" cy="390" r="12" fill="#78efb3"/></svg>""", media_type="image/svg+xml")
+
+@router.get("/sw.js")
+def pwa_service_worker():
+    script = """
+const CACHE='ai-hq-shell-v1';
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(['/office','/manifest.webmanifest','/app-icon.svg']))));
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key))))));
+self.addEventListener('fetch',event=>{
+ const request=event.request,url=new URL(request.url);
+ if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
+ if(url.pathname==='/office'){event.respondWith(fetch(request).then(response=>{if(response.ok){const copy=response.clone();caches.open(CACHE).then(cache=>cache.put(request,copy));}return response;}).catch(()=>caches.match('/office')));}
+});
+"""
+    return HTMLResponse(content=script, media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
 @router.get("/office", response_class=HTMLResponse)
 def ai_headquarters():
     return r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080c1b"><meta name="description" content="AI operations command center"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/app-icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/app-icon.svg">
 <title>AI Headquarters · Vice City</title>
 <style>
 :root{color-scheme:dark;--bg:#080c1b;--panel:#111a32;--line:#34466c;--text:#f5f4ff;--muted:#a8b2ce;--cyan:#4ce7f3;--pink:#ff4fc8;--gold:#ffd37d;--green:#78efb3;--red:#ff849e}
@@ -123,7 +154,7 @@ a{color:var(--cyan)}button,select,input{font:inherit}button{border:1px solid #53
 @media(max-width:480px){header{padding:12px}.wrap{padding:6px 10px 20px}.floor{grid-template-columns:1fr;padding-top:150px;gap:12px}.desk{min-height:125px}.office{min-height:920px}.palm{transform:scale(.7) rotate(10deg);transform-origin:bottom}.palm.right{transform:scaleX(-1) scale(.7) rotate(12deg)}.chatrow{flex-direction:column}.chatrow button{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important}}
 </style></head><body>
-<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button></div></header>
+<header><div><div class="eyebrow">Live operations · neon after dark</div><h1>AI Headquarters</h1><div class="muted">VICE CITY OPERATIONS FLOOR</div></div><div class="top-actions"><a href="/command">Command Center ↗</a><button id="consoleBtn" class="console-toggle" aria-expanded="false">Ops dashboard ▾</button><button id="refresh">Refresh</button><button id="installApp" hidden>Install app</button></div></header>
 <main class="wrap">
 <section class="console" id="console" aria-label="Owner operations dashboard">
 <div class="eyebrow">Owner view · live system snapshot</div>
@@ -240,4 +271,8 @@ $('capBtn').onclick=()=>{if(!selected)return;const p=$('capabilities');p.hidden=
 $('askBtn').onclick=()=>{$('chat').hidden=false;$('ddata').hidden=true;$('askBtn').textContent='Chat open';$('chatinput').focus()};
 $('dataBtn').onclick=()=>{$('ddata').hidden=!$('ddata').hidden};
 $('chatform').addEventListener('submit',sendMessage);refresh();setInterval(refresh,10000);
-</script></body></html>"""
+if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{}));}
+let installPrompt=null;const installButton=document.getElementById('installApp');
+window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;installButton.hidden=false;});
+installButton.addEventListener('click',async()=>{if(!installPrompt){installButton.textContent='Use browser menu → Install app';return;}installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;installButton.hidden=true;});
+window.addEventListener('appinstalled',()=>{installButton.hidden=true;});</script></body></html>"""
