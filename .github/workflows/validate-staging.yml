@@ -20,8 +20,9 @@ jobs:
         run: |
           cp tests/test_ops_supervisor.py ./test_ops_supervisor.py
           cp tests/test_paper_consensus.py ./test_paper_consensus.py
+          cp tests/test_watchdog.py ./test_watchdog.py
           cp tests/test_rate_limit_retry.py ./test_rate_limit_retry.py
       - name: Compile application modules
-        run: python -m py_compile main.py task_ops.py bounty_ops.py ops_supervisor.py office.py control_plane.py test_ops_supervisor.py test_paper_consensus.py test_rate_limit_retry.py
+        run: python -m py_compile main.py task_ops.py bounty_ops.py ops_supervisor.py office.py control_plane.py watchdog.py test_ops_supervisor.py test_paper_consensus.py test_watchdog.py test_rate_limit_retry.py
       - name: Run safety and supervisor tests
-        run: python -m unittest -v test_ops_supervisor test_paper_consensus test_rate_limit_retry
+        run: python -m unittest -v test_ops_supervisor test_paper_consensus test_watchdog test_rate_limit_retry
