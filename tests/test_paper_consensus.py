@@ -1,11 +1,14 @@
+import asyncio
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TMP = tempfile.TemporaryDirectory()
 os.environ["DATABASE_PATH"] = os.path.join(_TMP.name, "paper.db")
 os.environ["BOUNTY_STATE_DIR"] = os.path.join(_TMP.name, "bounty")
 
+import main
 from main import paper_trade_consensus
 
 
@@ -43,6 +46,19 @@ class PaperConsensusTests(unittest.TestCase):
         results = {"fundamentals": assessment("YES", 0.9, 0.5), "rules": assessment("YES", 0.9, 0.5), "quant": assessment("YES", 0.9, 0.5), "contrarian": assessment("YES", 0.9, 0.5)}
         result = paper_trade_consensus(results, 0.49, 0.51)
         self.assertIsNone(result["side"])
+
+
+class OpenAICostGuardTests(unittest.TestCase):
+    def test_metered_api_is_disabled_without_explicit_opt_in(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy-test-key"}, clear=True):
+            self.assertFalse(main.openai_api_enabled())
+            result = asyncio.run(main.run_research_director())
+            self.assertFalse(result["ran"])
+            self.assertIn("disabled", result["reason"])
+
+    def test_metered_api_can_only_be_enabled_explicitly(self):
+        with patch.dict(os.environ, {"OPENAI_API_ENABLED": "true"}, clear=True):
+            self.assertTrue(main.openai_api_enabled())
 
 
 if __name__ == "__main__":
