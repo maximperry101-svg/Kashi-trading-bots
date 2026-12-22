@@ -96,8 +96,8 @@ async def analyst_team(market):
  roles="\\n".join([f"{role}: {TEAM[role]}" for role in active_roles])
  assessment={"type":"object","additionalProperties":False,"properties":{"probability_yes":{"type":"number"},"confidence":{"type":"number"},"recommendation":{"type":"string","enum":["YES","NO","PASS"]},"reason":{"type":"string"},"missing_evidence":{"type":"array","items":{"type":"string"}},"evidence_for":{"type":"array","items":{"type":"string"}},"evidence_against":{"type":"array","items":{"type":"string"}}},"required":["probability_yes","confidence","recommendation","reason","missing_evidence","evidence_for","evidence_against"]}
  schema={"type":"object","additionalProperties":False,"properties":{role:assessment for role in active_roles},"required":active_roles}
- prompt=f"""Assess this one prediction-market contract from FOUR SEPARATE ROLE PERSPECTIVES.
-Each role must reason independently and must not refer to or harmonize with the other roles. Return one assessment under each exact role key. These are separate virtual $100 accounts. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
+ prompt=f"""Assess this one prediction-market contract from the active role perspectives listed below (up to four).
+Each role must reason independently and must not refer to or harmonize with the other roles. Return one assessment under each active exact role key. These are separate virtual $100 accounts. Estimate P(YES), not a feeling. Do not confuse market price with true probability. High confidence requires specific evidence. General model knowledge is not live evidence. If current information is needed but not supplied, or settlement is ambiguous, PASS. Never fabricate facts, citations, sources, scores, news, or research.
 ROLE INSTRUCTIONS:
 {roles}
 MARKET DATA: {json.dumps(payload,default=str)}"""
@@ -280,7 +280,8 @@ async def run_cycle():
     running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
    batch_results=await analyst_team(m)
    for role,mission in TEAM.items():
-    result=batch_results.get(role,{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Missing role assessment","analysis_ok":False})
+    if role not in batch_results: continue
+    result=batch_results[role]
     log(role,"analyst_assessment",{"ticker":m.get("ticker"),"probability_yes":result["probability_yes"],"confidence":result["confidence"],"recommendation":result["recommendation"],"reason":result["reason"],"missing_evidence":result.get("missing_evidence",[]),"analysis_ok":result.get("analysis_ok",False),"response_id":result.get("response_id")})
     if not result.get("analysis_ok"): continue
     yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
