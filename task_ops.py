@@ -356,6 +356,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;bord
 small,.muted{color:#aab8c8}.score{font-weight:700}
 </style></head><body>
 <h1>AI Task Operations</h1>
+<p><a href="/bounty" style="color:#80b7ff;font-weight:700">Open Bounty USD agent dashboard →</a></p>
 <p class="muted">Live public-task discovery. This version scouts and ranks work; it does not claim tasks or move money.</p>
 <div class="card"><div id="summary">Loading task marketplace data…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p></div>
 <div class="card"><h2>Best current opportunities</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Task</th><th>Pay / unit</th><th>Entries</th><th>Type</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
