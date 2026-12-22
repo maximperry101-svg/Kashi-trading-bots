@@ -1,5 +1,5 @@
 import os, json, asyncio, sqlite3, time, statistics
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Any
 import httpx
@@ -44,6 +44,17 @@ def db():
  c.commit(); return c
 def log(role,event,detail):
  c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,json.dumps(detail,default=str)[:16000])); c.commit(); c.close()
+
+def set_api_cooldown(minutes=40, reason="rate_limit"):
+ until=(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()
+ c=db(); c.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('api_rate_limit_until',?)",(until,)); c.commit(); c.close()
+ log("system","api_cooldown_set",{"until":until,"reason":reason})
+def api_cooldown_active():
+ c=db(); row=c.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); c.close()
+ if not row: return False
+ try: return datetime.fromisoformat(row["value"])>datetime.now(timezone.utc)
+ except Exception: return False
+
 def num(x,default=0.0):
  try: return float(x)
  except (TypeError,ValueError): return default
@@ -106,6 +117,7 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
    results[role]={"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(item.get("reason",""))[:500],"missing_evidence":item.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
   return results
  except Exception as e:
+  if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"analyst_rate_limit")
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in TEAM}
 
@@ -119,6 +131,8 @@ async def run_research_director():
  c=db()
  if c.execute("SELECT 1 FROM research_reports WHERE report_date=?",(today,)).fetchone():
   c.close(); return {"ran":False,"reason":"Today's review already exists"}
+ if api_cooldown_active():
+  c.close(); return {"ran":False,"reason":"API rate-limit cooldown active"}
  spend=float(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)
  if spend>=4.50:
   c.close(); log("research_director","skipped_budget_guard",{"estimated_spend_usd":spend}); return {"ran":False,"reason":"API safety reserve reached"}
@@ -154,6 +168,7 @@ async def run_research_director():
   log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost})
   return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost}
  except Exception as e:
+  if "429" in str(e) or "rate_limit_exceeded" in str(e): set_api_cooldown(40,"research_director_rate_limit")
   log("research_director","daily_review_failed",{"error":str(e)[:500]})
   return {"ran":False,"reason":str(e)[:300]}
 
@@ -250,6 +265,8 @@ async def run_cycle():
   candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Independent analysis of {len(candidates)} liquid markets"
   for idx,m in enumerate(candidates):
+   if api_cooldown_active():
+    running["state"]="paused"; running["current_task"]="Waiting for OpenAI rate-limit cooldown to expire"; break
    running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
    spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
    if current_spend>=4.50:
@@ -324,11 +341,16 @@ def status():
  api_cost_actual=round(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0],6)
  challenge_row=c.execute("SELECT value FROM app_state WHERE key='challenge_started_at'").fetchone()
  director_row=c.execute("SELECT created_at,report_date,model,report_json,estimated_cost_usd FROM research_reports ORDER BY id DESC LIMIT 1").fetchone()
+ director_event=c.execute("SELECT ts,event,detail FROM events WHERE role='research_director' ORDER BY id DESC LIMIT 1").fetchone()
  c.close()
  challenge_started_at=challenge_row["value"] if challenge_row else None
  latest_director_report=({"created_at":director_row["created_at"],"report_date":director_row["report_date"],"model":director_row["model"],"estimated_cost_usd":director_row["estimated_cost_usd"],"report":json.loads(director_row["report_json"])} if director_row else None)
+ latest_director_event=({"time":director_event["ts"],"event":director_event["event"],"detail":json.loads(director_event["detail"])} if director_event else None)
+ statec=db(); cooldown_row=statec.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); statec.close()
+ api_cooldown_until=cooldown_row["value"] if cooldown_row else None
+ next_cycle_due=(datetime.fromisoformat(running["last_cycle"])+timedelta(seconds=INTERVAL)).isoformat() if running["last_cycle"] else None
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
@@ -355,7 +377,31 @@ async function refresh(){
    ['Open positions',p.trades.filter(t=>t.status==='open').length],
    ['Combined open exposure','$'+p.open_exposure],
    ['Realized gross P&L','$'+p.realized_gross_pnl],['Settled trades',p.settled_count],
-   ['API spend estimate','$'+d.config.api_cost_actual_usd],['Last cycle',s.last_cycle||'Pending']
+   ['API spend estimate','
+  ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
+  const dr=d.research_director.latest_report;
+  document.getElementById('director').textContent=dr?JSON.stringify(dr.report,null,2):'Daily review has not run yet.';
+  document.getElementById('agents').innerHTML=d.agents.map(a=>
+   '<div class="card"><h3>'+a.agent+'</h3>'+
+   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
+   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
+   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
+   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
+  ).join('');
+  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
+   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
+   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
+   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
+  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
+  document.getElementById('events').innerHTML=d.events.map(e=>
+   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
+   JSON.stringify(e.detail,null,2)+'</pre></div>'
+  ).join('');
+ }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
+}
+refresh();setInterval(refresh,10000);
+</script></body></html>"""
++d.config.api_cost_actual_usd],['Last cycle',s.last_cycle||'Pending'],['Next cycle due',d.runtime.next_cycle_due||'Starting']
   ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
   const dr=d.research_director.latest_report;
   document.getElementById('director').textContent=dr?JSON.stringify(dr.report,null,2):'Daily review has not run yet.';
