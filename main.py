@@ -307,7 +307,7 @@ async def lifespan(app):
  task.cancel()
  try: await task
  except asyncio.CancelledError: pass
-app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab with Research Director",lifespan=lifespan)
+app=FastAPI(title="Kalshi Multi-Agent Paper Trading Lab",lifespan=lifespan)
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
 @app.get("/api/status")
@@ -342,7 +342,8 @@ body{font:15px system-ui;max-width:1100px;margin:24px auto;padding:0 14px;backgr
 <h1>Four-Trader Paper Competition</h1>
 <p class="muted">Four isolated $100 virtual accounts · independent strategies · rule-based overseer · no real orders</p>
 <div class="grid" id="stats"></div>
-<h2>Research Director</h2><div id="director" class="card">Daily strategy review pending.</div>\n<h2>Trader scorecards</h2><div id="agents"></div>
+<h2>Research Director</h2><pre id="director" class="card">Daily strategy review pending.</pre>
+<h2>Trader scorecards</h2><div id="agents"></div>
 <h2>Paper trades</h2><div id="trades"></div>
 <h2>Recent agent activity</h2><div id="events"></div>
 <script>
@@ -357,49 +358,7 @@ async function refresh(){
    ['API spend estimate','$'+d.config.api_cost_actual_usd],['Last cycle',s.last_cycle||'Pending']
   ].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><h2>'+x[1]+'</h2></div>').join('');
   const dr=d.research_director.latest_report;
-  document.getElementById('director').innerHTML=dr?
-   '<h3>Daily review · '+dr.report_date+'</h3><p>'+dr.report.executive_summary+'</p><p><b>System health:</b> '+dr.report.system_health+'</p><p><b>Next experiment:</b> '+dr.report.recommended_next_experiment+'</p><h4>Opportunity hypotheses</h4>'+dr.report.opportunities.map(o=>'<p><b>'+o.name+'</b> · '+o.category+' · estimated first revenue: '+o.time_to_first_revenue_days+' days · startup: 
-   '<div class="card"><h3>'+a.agent+'</h3>'+
-   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
-   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
-   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
-   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
-  ).join('');
-  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
-   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
-   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
-   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
-  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
-  document.getElementById('events').innerHTML=d.events.map(e=>
-   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
-   JSON.stringify(e.detail,null,2)+'</pre></div>'
-  ).join('');
- }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
-}
-refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+o.startup_cost_usd+'<br>'+o.thesis+'<br><span class="muted">Validation: '+o.validation_steps.join('; ')+'</span></p>').join('')+'<h4>Self-improvement proposals</h4><ul>'+dr.report.self_improvement_proposals.map(x=>'<li>'+x+'</li>').join('')+'</ul><p class="muted">Hypotheses only; live demand/pricing has not yet been verified. Estimated API cost: 
-   '<div class="card"><h3>'+a.agent+'</h3>'+
-   '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
-   '<p>Cash balance: $'+a.cash_balance.toFixed(2)+' · Open exposure: $'+a.open_exposure.toFixed(2)+'</p>'+
-   '<p>Realized gross P&L: $'+a.realized_gross_pnl.toFixed(2)+' · Settled: '+a.settled_trades+
-   ' · Wins: '+a.wins+' · Losses: '+a.losses+'</p></div>'
-  ).join('');
-  document.getElementById('trades').innerHTML=p.trades.length?p.trades.map(t=>
-   '<div class="card"><b>'+t.agent+' · '+t.ticker+' · '+t.side.toUpperCase()+'</b>'+
-   '<p>'+t.title+'</p><p>'+t.contracts+' contracts · entry $'+t.entry_price+' · cost $'+t.entry_cost+
-   ' · '+t.status+(t.status==='settled'?' · gross P&L $'+t.pnl:'')+'</p></div>'
-  ).join(''):'<p class="muted">No positions opened. Passing on weak opportunities is allowed.</p>';
-  document.getElementById('events').innerHTML=d.events.map(e=>
-   '<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+
-   JSON.stringify(e.detail,null,2)+'</pre></div>'
-  ).join('');
- }catch(e){document.getElementById('stats').textContent='Dashboard refresh error: '+e;}
-}
-refresh();setInterval(refresh,10000);
-</script></body></html>"""
-+dr.estimated_cost_usd+'</p>' :
-   'Daily review has not run yet.';
+  document.getElementById('director').textContent=dr?JSON.stringify(dr.report,null,2):'Daily review has not run yet.';
   document.getElementById('agents').innerHTML=d.agents.map(a=>
    '<div class="card"><h3>'+a.agent+'</h3>'+
    '<p>Virtual equity at entry mark: $'+a.paper_equity_at_entry_mark.toFixed(2)+'</p>'+
