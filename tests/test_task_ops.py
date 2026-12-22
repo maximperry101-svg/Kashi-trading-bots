@@ -160,3 +160,54 @@ def test_campaign_with_unit_price_is_manual_review_not_priority():
     result = task_ops._classify(task)
     assert result["reward_usd"] == 1
     assert result["recommendation"] == "manual review required"
+
+
+
+def test_task_requiring_own_payment_method_is_blocked():
+    task = {
+        "id": "postage-1",
+        "title": "UK postage pitch",
+        "description": (
+            "PITCH ONLY: name the service and total cost. Use your own authorised payment "
+            "method. Do NOT order until selected. Selected worker only: order exactly one copy."
+        ),
+        "reward": "7500000",
+        "chainId": 8453,
+        "mode": "pitch",
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["recommendation"] == "blocked until verified"
+    assert any("out-of-pocket payment" in x for x in result["blockers"])
+
+
+def test_task_requiring_worker_wallet_binding_is_blocked():
+    task = {
+        "id": "chain-audit-1",
+        "title": "Audit token treasury transfers",
+        "description": (
+            "Submit wallet=0x<address> and a signed workerAddress. Verify every on-chain "
+            "transaction and bind a BSC wallet."
+        ),
+        "reward": "1000000",
+        "chainId": 8453,
+        "mode": "bounty",
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert result["recommendation"] == "blocked until verified"
+    assert any("worker-wallet binding" in x for x in result["blockers"])
+
+
+def test_no_purchase_needed_language_is_not_mistaken_for_a_purchase_requirement():
+    task = {
+        "id": "research-1",
+        "title": "Research public competitors",
+        "description": "No purchase is needed; provide a public-source comparison.",
+        "reward": "5000000",
+        "chainId": 8453,
+        "mode": "bounty",
+        "status": "open",
+    }
+    result = task_ops._classify(task)
+    assert not any("out-of-pocket payment" in x for x in result["blockers"])
