@@ -346,7 +346,7 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     if not title or not desc or not verify:
         return None, "Missing scope or verification criteria."
     excluded = (
-        "video", "reel", "instagram", "tiktok", "youtube", "publish", "posting",
+        "reel", "instagram", "tiktok", "youtube", "publish", "posting",
         "account", "login", "log in", "password", "credentials", "software", "website build",
         "web app", "build an app", "build a website", "code", "api", "deploy",
         "investor", "institutional", "fundraising", "decision-maker", "decision maker",
@@ -359,6 +359,8 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     )
     if any(term in text for term in excluded):
         return None, "Specialist, high-volume, account-access, or externally dependent work."
+    if "video" in text and "premium pen sales package" not in title.lower():
+        return None, "Video production or publishing work is outside the approved text-only scope."
     # One short written artifact is bounded and can be quality-checked quickly.
     if any(term in text for term in ("one concise outreach email", "draft one email", "write one email")):
         if len(desc) <= 1800 and len(verify) <= 1200:

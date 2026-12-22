@@ -71,6 +71,14 @@ class BountyWorkPacketTests(unittest.TestCase):
         note = bounty_ops._bid_note(task)
         self.assertIn("no client history", note.lower())
 
+    def test_video_reference_is_allowed_only_in_premium_pen_copy_template(self):
+        generic_video = {
+            "title": "Create a short promotional video",
+            "description": "Create a video for social media.",
+            "verification": "Submit an MP4 video.",
+        }
+        self.assertIsNone(bounty_ops._quick_task_estimate(generic_video)[0])
+
     def test_premium_pen_sales_package_is_bounded_and_passes_deadline_floor(self):
         task = {
             "title": "Create A Premium Pen Sales Package",
