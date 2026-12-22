@@ -1,0 +1,22 @@
+name: Validate staging application
+on:
+  pull_request:
+    branches:
+      - business-command-center
+  push:
+    branches:
+      - business-command-center
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile application modules
+        run: python -m py_compile main.py task_ops.py bounty_ops.py ops_supervisor.py office.py control_plane.py test_ops_supervisor.py
+      - name: Run supervisor tests
+        run: python -m unittest -v test_ops_supervisor
