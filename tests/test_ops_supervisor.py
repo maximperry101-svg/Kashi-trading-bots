@@ -4,14 +4,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-_TMP = tempfile.TemporaryDirectory()
-os.environ["DATABASE_PATH"] = os.path.join(_TMP.name, "fresh.db")
-os.environ["BOUNTY_STATE_DIR"] = os.path.join(_TMP.name, "bounty")
-
 import ops_supervisor
 
 
 class SupervisorSchemaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = ops_supervisor.DB
+        self.addCleanup(setattr, ops_supervisor, "DB", previous)
+        ops_supervisor.DB = os.path.join(self.tmp.name, "fresh.db")
+
     def test_fresh_database_has_payout_columns(self):
         conn = ops_supervisor._db()
         columns = {row[1] for row in conn.execute("PRAGMA table_info(ops_bounty_lifecycle)")}
@@ -21,7 +24,7 @@ class SupervisorSchemaTests(unittest.TestCase):
         }.issubset(columns))
 
     def test_existing_database_migrates_without_data_loss(self):
-        old_path = os.path.join(_TMP.name, "old.db")
+        old_path = os.path.join(self.tmp.name, "old.db")
         raw = sqlite3.connect(old_path)
         raw.execute("""CREATE TABLE ops_bounty_lifecycle (
             bounty_id TEXT PRIMARY KEY, title TEXT, status TEXT, payout_cents INTEGER,
@@ -51,7 +54,7 @@ class SupervisorSchemaTests(unittest.TestCase):
     def test_missing_credentials_fails_closed(self):
         previous = ops_supervisor.AGENT_FILE
         try:
-            ops_supervisor.AGENT_FILE = Path(_TMP.name) / "missing.json"
+            ops_supervisor.AGENT_FILE = Path(self.tmp.name) / "missing.json"
             import asyncio
             result = asyncio.run(ops_supervisor.supervisor_check())
             self.assertFalse(result["ok"])
