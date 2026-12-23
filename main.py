@@ -45,6 +45,7 @@ def db():
  os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
  c=sqlite3.connect(DB,timeout=30); c.row_factory=sqlite3.Row
  c.execute("PRAGMA journal_mode=WAL")
+ c.execute("PRAGMA busy_timeout=30000")
  c.execute("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts TEXT,role TEXT,event TEXT,detail TEXT)")
  c.execute("""CREATE TABLE IF NOT EXISTS paper_trades(id INTEGER PRIMARY KEY,created_at TEXT,ticker TEXT,title TEXT,side TEXT,contracts INTEGER,entry_price REAL,entry_cost REAL,status TEXT DEFAULT 'open',settled_at TEXT,result TEXT,pnl REAL,analysis TEXT)""")
  cols=[r[1] for r in c.execute("PRAGMA table_info(paper_trades)").fetchall()]
@@ -481,6 +482,19 @@ async def settle_open_trades(markets):
    c.execute("UPDATE paper_trades SET status='settled',settled_at=?,result=?,pnl=? WHERE id=?",(now(),result,pnl,t["id"]))
    c.commit(); c.close()
    log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
+def _store_market_snapshots(markets):
+ stamp=now()
+ c=db()
+ try:
+  for start in range(0,len(markets),250):
+   # Short transactions with a yield between batches so other writers are not
+   # held off for the whole snapshot refresh.
+   c.executemany("INSERT OR REPLACE INTO snapshots(ticker,updated_at,data) VALUES(?,?,?)",
+    [(m.get("ticker"),stamp,json.dumps(m)) for m in markets[start:start+250] if m.get("ticker")])
+   c.commit()
+   time.sleep(0.01)
+ finally:
+  c.close()
 def local_role_checks(markets, settings):
  reports={}
  quotes=[(get_price(m,"yes_ask_dollars","yes_ask"),get_price(m,"no_ask_dollars","no_ask")) for m in markets]
@@ -512,11 +526,9 @@ async def run_cycle():
   running["markets_seen"]=len(markets)
   await settle_open_trades(markets)
   # Store fresh public market snapshots. Never submit orders to Kalshi.
-  c=db()
-  for m in markets:
-   ticker=m.get("ticker")
-   if ticker: c.execute("INSERT OR REPLACE INTO snapshots(ticker,updated_at,data) VALUES(?,?,?)",(ticker,now(),json.dumps(m)))
-  c.commit(); c.close()
+  # Persist snapshots in a worker thread: serializing and writing ~5000 market
+  # rows synchronously here stalled the event loop (and every HTTP request).
+  await asyncio.to_thread(_store_market_snapshots,markets)
   if not (client or fallback_ai_available()):
    running["state"]="degraded"; running["current_task"]="Local market screening only; AI analysis unavailable"
    log("system","markets_fetched_no_ai",{"markets":len(markets),"mode":"local_screen_only"})

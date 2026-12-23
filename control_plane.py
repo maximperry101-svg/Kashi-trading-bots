@@ -23,6 +23,7 @@ def _conn():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     c = sqlite3.connect(DB, timeout=30)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=30000")
     c.execute("""CREATE TABLE IF NOT EXISTS agent_controls (
         agent_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL, updated_at TEXT NOT NULL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS control_audit (
@@ -38,7 +39,8 @@ def get_agent_settings(agent_id: str) -> dict:
     if agent_id not in AGENTS:
         return {"enabled": False, "research": False, "analysis": False, "chat_enabled": False, "auto_bid": False}
     # Avoid taking the writer lock on every worker permission check.
-    c = sqlite3.connect(DB, timeout=3) if os.path.isfile(DB) else _conn()
+    c = sqlite3.connect(DB, timeout=30) if os.path.isfile(DB) else _conn()
+    c.execute("PRAGMA busy_timeout=30000")
     c.row_factory = sqlite3.Row
     try:
         try:

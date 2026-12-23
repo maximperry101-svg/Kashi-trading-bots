@@ -80,6 +80,7 @@ def _db():
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS bounty_opportunities (
             bounty_id TEXT PRIMARY KEY,
@@ -2747,7 +2748,8 @@ def _cc_connect():
     """Open the existing database read-only; never creates files, tables, or directories."""
     if not os.path.isfile(DB):
         return None
-    conn = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    conn = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.row_factory = sqlite3.Row
     return conn
 

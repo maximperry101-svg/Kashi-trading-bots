@@ -408,8 +408,10 @@ class BotSwitch(BaseModel):
 
 def _bot_db():
     os.makedirs(os.path.dirname(BOT_DB) or ".", exist_ok=True)
-    conn = sqlite3.connect(BOT_DB, timeout=10)
+    conn = sqlite3.connect(BOT_DB, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("""CREATE TABLE IF NOT EXISTS studio_bots (
         id TEXT PRIMARY KEY, spec_json TEXT NOT NULL, enabled INTEGER NOT NULL,
         next_run REAL NOT NULL, last_run REAL, run_count INTEGER NOT NULL DEFAULT 0,

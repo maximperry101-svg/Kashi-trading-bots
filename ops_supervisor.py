@@ -180,6 +180,7 @@ def _db():
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("""CREATE TABLE IF NOT EXISTS ops_bounty_lifecycle (
         bounty_id TEXT PRIMARY KEY, title TEXT, status TEXT, payout_cents INTEGER,
         first_seen_at TEXT, last_seen_at TEXT, payload_json TEXT,
