@@ -37,9 +37,20 @@ def _conn():
 def get_agent_settings(agent_id: str) -> dict:
     if agent_id not in AGENTS:
         return {"enabled": False, "research": False, "analysis": False, "chat_enabled": False, "auto_bid": False}
-    c = _conn()
-    row = c.execute("SELECT settings_json FROM agent_controls WHERE agent_id=?", (agent_id,)).fetchone()
-    c.close()
+    # Avoid taking the writer lock on every worker permission check.
+    c = sqlite3.connect(DB, timeout=3) if os.path.isfile(DB) else _conn()
+    c.row_factory = sqlite3.Row
+    try:
+        try:
+            row = c.execute("SELECT settings_json FROM agent_controls WHERE agent_id=?", (agent_id,)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            c.close()
+            c = _conn()
+            row = c.execute("SELECT settings_json FROM agent_controls WHERE agent_id=?", (agent_id,)).fetchone()
+    finally:
+        c.close()
     data = dict(AGENTS[agent_id])
     if row:
         try:
