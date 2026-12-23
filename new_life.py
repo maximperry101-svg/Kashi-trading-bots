@@ -252,10 +252,10 @@ async def discover_public_jobs(force=False):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
-            salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
             reasons=excluded.reasons,updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
-             j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
+             j["salary_min"],j["salary_max"],j["salary_period"],int(j["housing"]),int(j["relocation"]),int(j["remote"]),j["employment_type"],score,json.dumps(reasons),t,t))
             n+=1
           _source_record(c,"jobicy","ok",n); summary["sources"]["jobicy"]={"status":"ok","records":n}
           summary["inserted_or_updated"]+=n
@@ -278,10 +278,10 @@ async def discover_public_jobs(force=False):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
-            salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
             reasons=excluded.reasons,updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
-             j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
+             j["salary_min"],j["salary_max"],j["salary_period"],int(j["housing"]),int(j["relocation"]),int(j["remote"]),j["employment_type"],score,json.dumps(reasons),t,t))
             n+=1
           _source_record(c,"remotive","ok",n); summary["sources"]["remotive"]={"status":"ok","records":n}
           summary["inserted_or_updated"]+=n
