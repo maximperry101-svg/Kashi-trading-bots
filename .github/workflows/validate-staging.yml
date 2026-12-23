@@ -1,0 +1,28 @@
+name: Validate staging application
+on:
+  pull_request:
+    branches:
+      - business-command-center
+  push:
+    branches:
+      - business-command-center
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Prepare test modules
+        run: |
+          cp tests/test_ops_supervisor.py ./test_ops_supervisor.py
+          cp tests/test_paper_consensus.py ./test_paper_consensus.py
+          cp tests/test_watchdog.py ./test_watchdog.py
+          cp tests/test_rate_limit_retry.py ./test_rate_limit_retry.py
+      - name: Compile application modules
+        run: python -m py_compile main.py task_ops.py bounty_ops.py ops_supervisor.py office.py control_plane.py watchdog.py test_ops_supervisor.py test_paper_consensus.py test_watchdog.py test_rate_limit_retry.py
+      - name: Run safety and supervisor tests
+        run: python -m unittest -v test_ops_supervisor test_paper_consensus test_watchdog test_rate_limit_retry
