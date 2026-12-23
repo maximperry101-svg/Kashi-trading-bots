@@ -84,8 +84,10 @@ def test_provider_task_run_requires_explicit_owner_switch_and_credentials(
         json={"agent_id": "market-scout", "provider": "openai"},
     )
     assert missing_key.status_code == 503
-    assert "credential" not in str(owner_client.get("/api/office/coordination").json()["providers"]["openai"])
-    assert "api_key" not in owner_client.get("/api/office/coordination").text
+    status = owner_client.get("/api/office/coordination")
+    assert status.json()["providers"]["openai"]["connection"] == "credentials_missing"
+    assert "local-test-credential" not in status.text
+    assert "api_key" not in status.text
 
 
 def test_provider_run_claims_completes_and_shares_prior_result(owner_client, monkeypatch):
@@ -128,10 +130,50 @@ def test_provider_run_claims_completes_and_shares_prior_result(owner_client, mon
     assert len(prompts) == 2
     assert "Verified result 1" in prompts[1]
     board = owner_client.get("/api/office/coordination").json()
-    assert board["providers"]["grok"]["connection"] == "connected"
-    assert board["providers"]["openai"]["connection"] == "connected"
+    assert board["providers"]["grok"]["connection"] == "configured"
+    assert board["providers"]["openai"]["connection"] == "configured"
+    assert board["providers"]["openai"]["last_response"] == "successful"
+    monkeypatch.delenv("OPENAI_API_KEY")
+    board = owner_client.get("/api/office/coordination").json()
+    assert board["providers"]["openai"]["connection"] == "credentials_missing"
+    assert board["providers"]["openai"]["last_response"] == "successful"
     assert "openai-test-credential" not in owner_client.get("/api/office/coordination").text
     assert "xai-test-credential" not in owner_client.get("/api/office/coordination").text
+
+
+def test_late_provider_failure_does_not_reopen_manually_completed_task(
+    owner_client, monkeypatch
+):
+    async def fail_after_manual_completion(provider, config, prompt, max_output_tokens):
+        conn = office._collab_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM office_tasks WHERE status='running'"
+            ).fetchone()
+            office._complete_office_task(
+                conn, row, "market-scout", "Manually completed while provider was running."
+            )
+        finally:
+            conn.close()
+        raise RuntimeError("simulated provider timeout")
+
+    monkeypatch.setattr(office, "_provider_text", fail_after_manual_completion)
+    monkeypatch.setattr(office, "PROVIDER_MODE", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test-credential")
+    owner_client.put("/api/office/coordination/execution", json={"enabled": True})
+    task = owner_client.post("/api/office/tasks", json={
+        "title": "Race completion", "description": "Complete safely."
+    }).json()
+
+    response = owner_client.post(
+        f"/api/office/tasks/{task['task_id']}/run",
+        json={"agent_id": "market-scout", "provider": "openai"},
+    )
+
+    assert response.status_code == 502
+    result = owner_client.get("/api/office/coordination").json()["tasks"][0]
+    assert result["status"] == "completed"
+    assert result["result"] == "Manually completed while provider was running."
 
 
 def test_gemini_request_uses_header_secret_and_returns_text(monkeypatch):

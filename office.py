@@ -124,9 +124,14 @@ def _provider_status():
             "enabled": config["allowed"],
             "model": config["model"],
             "connection": (
-                "connected" if previous and previous["connected"]
+                "credentials_missing" if not config["configured"]
+                else "disabled" if not config["allowed"]
+                else "configured"
+            ),
+            "last_response": (
+                "successful" if previous and previous["connected"]
                 else "failed" if previous
-                else "not_verified"
+                else "not_tested"
             ),
             "last_checked_at": previous["checked_at"] if previous else None,
             "last_error_type": previous["error_type"] if previous else None,
@@ -440,14 +445,23 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
         _record_provider_check(payload.provider, False, str(code) if code else type(exc).__name__)
         conn = _collab_conn()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             now = _now()
-            conn.execute(
-                "UPDATE office_tasks SET status='claimed',last_error=?,updated_at=? WHERE task_id=? AND claimed_by=?",
-                (f"{payload.provider} request failed; retry is available.", now, task_id, payload.agent_id),
-            )
+            current = conn.execute(
+                "SELECT status,claimed_by FROM office_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if current and current["status"] == "running" and current["claimed_by"] == payload.agent_id:
+                conn.execute(
+                    """UPDATE office_tasks SET status='claimed',last_error=?,updated_at=?
+                       WHERE task_id=? AND status='running' AND claimed_by=?""",
+                    (f"{payload.provider} request failed; retry is available.", now, task_id, payload.agent_id),
+                )
+                event = "provider_request_failed"
+            else:
+                event = "late_provider_failure_ignored"
             conn.execute(
                 "INSERT INTO office_task_events(task_id,actor,event,detail,created_at) VALUES(?,?,?,?,?)",
-                (task_id, payload.agent_id, "provider_request_failed",
+                (task_id, payload.agent_id, event,
                  json.dumps({"provider": payload.provider, "error_type": type(exc).__name__}), now),
             )
             conn.commit()
@@ -796,7 +810,7 @@ async function loadCoordination(){
   const r=await fetch('/api/office/coordination',{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(8000)}),d=await r.json();
   if(r.status===401){clearOwner('Session expired. Sign in again.');return}
   if(!r.ok)throw Error(d.detail||'Could not load shared work.');
-  $('providerConnections').textContent=Object.entries(d.providers).map(([name,p])=>name+': '+(p.configured?'credential configured':'credential missing')+' · '+(p.enabled?'enabled by AI_PROVIDER':'not enabled')+' · '+p.connection+(p.last_checked_at?' · checked '+p.last_checked_at:'')).join('\n')+'\nGitHub coding agent: '+(d.external_agent_connections.github_coding_agent.connected_to_app?'connected to app':'not connected to app')+' · '+d.external_agent_connections.github_coding_agent.status+'\nDashboard roles are in-app prompts, not separate provider agents. Successful responses verify provider access only.';
+  $('providerConnections').textContent=Object.entries(d.providers).map(([name,p])=>name+': '+p.connection+' · '+(p.enabled?'enabled by AI_PROVIDER':'not enabled')+' · last API response '+p.last_response+(p.last_checked_at?' at '+p.last_checked_at:'')).join('\n')+'\nGitHub coding agent: '+(d.external_agent_connections.github_coding_agent.connected_to_app?'connected to app':'not connected to app')+' · '+d.external_agent_connections.github_coding_agent.status+'\nDashboard roles are in-app prompts, not separate provider agents. Last responses indicate historical API success, not a live health check.';
   $('providerConnections').style.whiteSpace='pre-wrap';
   $('taskExecutionToggle').textContent='Task execution: '+(d.task_execution_enabled?'ON':'STOPPED');
   $('taskExecutionToggle').className=d.task_execution_enabled?'primary':'';
