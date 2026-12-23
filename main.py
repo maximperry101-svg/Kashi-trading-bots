@@ -7,12 +7,20 @@ from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 PROVIDER=os.getenv("AI_PROVIDER","openai").strip().lower()
-if PROVIDER not in {"openai","grok"}:
- raise ValueError("AI_PROVIDER must be 'openai' or 'grok'")
-MODEL=os.getenv("GROK_MODEL","grok-4.7") if PROVIDER=="grok" else os.getenv("OPENAI_MODEL","gpt-5-mini")
+if PROVIDER not in {"openai","grok","both"}:
+ raise ValueError("AI_PROVIDER must be 'openai', 'grok', or 'both'")
 INTERVAL=int(os.getenv("CYCLE_INTERVAL_SECONDS","900"))
-API_KEY=os.getenv("XAI_API_KEY") if PROVIDER=="grok" else os.getenv("OPENAI_API_KEY")
-client=AsyncOpenAI(api_key=API_KEY,base_url="https://api.x.ai/v1") if API_KEY and PROVIDER=="grok" else AsyncOpenAI(api_key=API_KEY) if API_KEY else None
+PROVIDERS={
+ "openai":(os.getenv("OPENAI_API_KEY"),os.getenv("OPENAI_MODEL","gpt-5-mini"),None),
+ "grok":(os.getenv("XAI_API_KEY"),os.getenv("GROK_MODEL","grok-4.7"),"https://api.x.ai/v1"),
+}
+if PROVIDER=="both" and any(not PROVIDERS[name][0] for name in PROVIDERS):
+ raise ValueError("AI_PROVIDER=both requires both OPENAI_API_KEY and XAI_API_KEY")
+clients={
+ name:AsyncOpenAI(api_key=key,**({"base_url":base_url} if base_url else {}))
+ for name,(key,_,base_url) in PROVIDERS.items()
+ if key and (PROVIDER=="both" or name==PROVIDER)
+}
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting agent team","last_error":None}
 
 TEAM={
@@ -102,7 +110,7 @@ async def local_review():
 
 async def cycle():
  running["cycle"]+=1; running["current_task"]="CEO assigning work"
- if not client or os.getenv("COMPANY_METERED_AI")!="1":
+ if not clients or os.getenv("COMPANY_METERED_AI")!="1":
   await local_review()
   return
  running["state"]="working"; running["last_error"]=None
@@ -115,9 +123,9 @@ async def cycle():
 Company objective: earn real, legal internet revenue with near-zero owner labor. Be evidence-led, cost-conscious and execution-oriented. No fake revenue, spam, deception, unauthorized account creation, financial transactions, paid ads, or purchases. Trading is research/paper-trading only; never place live trades.
 Current team context: {context}
 Produce one concise work update with: findings, concrete next action the software team can execute, expected cost, risks, and evidence needed. If no verified external data or integration is available, say so and specify the smallest useful next step. Do not claim an action occurred unless a connected tool actually performed it."""
-   response=await client.responses.create(model=MODEL,input=prompt)
-   output=response.output_text
-   log(role,"work_update",{"output":output})
+   for provider,client in clients.items():
+    response=await client.responses.create(model=PROVIDERS[provider][1],input=prompt)
+    log(role,"work_update",{"provider":provider,"model":PROVIDERS[provider][1],"output":response.output_text})
   running["state"]="idle"; running["current_task"]="Cycle complete; waiting for next operating cycle"
   running["last_cycle"]=datetime.now(timezone.utc).isoformat()
  except Exception as e:
