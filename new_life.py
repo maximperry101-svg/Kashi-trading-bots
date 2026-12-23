@@ -191,7 +191,7 @@ def _jobicy_record(item):
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":_salary_number(item.get("annualSalaryMin") or item.get("salaryMin")),
       "salary_max":_salary_number(item.get("annualSalaryMax") or item.get("salaryMax")),
-      "salary_period":"year","housing":False,"relocation":False,"remote":True,
+      "salary_period":"year","housing":any(x in str(desc).lower() for x in ["employee housing","staff housing","housing provided","accommodation provided","company housing","on-site housing"]),"relocation":any(x in str(desc).lower() for x in ["relocation assistance","relocation package","relocation support","relocation provided"]),"remote":True,
       "employment_type":str(item.get("jobType") or "remote")
     }
 
@@ -209,16 +209,17 @@ def _remotive_record(item):
       "url":item.get("url") or "https://remotive.com","source":"Remotive",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":min(values) if values else None,"salary_max":max(values) if values else None,
-      "salary_period":"hour" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per hour","hourly","/hour","/hr"]) else "week" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per week","weekly","/week"]) else "month" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per month","monthly","/month"]) else "year" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per year","annually","annual salary","yearly","/year"]) else "unknown","housing":False,"relocation":False,"remote":any(x in str(item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
+      "salary_period":"hour" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per hour","hourly","/hour","/hr"]) else "week" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per week","weekly","/week"]) else "month" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per month","monthly","/month"]) else "year" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per year","annually","annual salary","yearly","/year"]) else "unknown","housing":any(x in str(desc).lower() for x in ["employee housing","staff housing","housing provided","accommodation provided","company housing","on-site housing"]),"relocation":any(x in str(desc).lower() for x in ["relocation assistance","relocation package","relocation support","relocation provided"]),"remote":any(x in str(item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
       "employment_type":str(item.get("job_type") or "remote")
     }
 
 async def _source_due(c, source, hours):
-    row=c.execute("SELECT last_run FROM nl_source_runs WHERE source=?",(source,)).fetchone()
+    row=c.execute("SELECT last_run,last_result FROM nl_source_runs WHERE source=?",(source,)).fetchone()
     if not row:return True
     try:
       last=datetime.fromisoformat(row["last_run"])
-      return (datetime.now(timezone.utc)-last).total_seconds() >= hours*3600
+      retry_hours=0.25 if row["last_result"]=="error" else hours
+      return (datetime.now(timezone.utc)-last).total_seconds() >= retry_hours*3600
     except Exception:return True
 
 def _source_record(c, source, result, count, error=None):
