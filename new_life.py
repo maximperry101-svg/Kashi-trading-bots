@@ -186,13 +186,13 @@ def _jobicy_record(item):
     desc=item.get("jobDescription") or item.get("description") or ""
     return {
       "external_id":"jobicy:"+str(item.get("id") or item.get("url") or title+company),
-      "title":title,"company":company,"location":str(item.get("jobGeo") or "USA / remote"),
+      "title":title,"company":company,"location":", ".join(str(x) for x in item.get("jobGeo",[])) if isinstance(item.get("jobGeo"),list) else str(item.get("jobGeo") or "USA / remote"),
       "url":item.get("url") or "https://jobicy.com","source":"Jobicy",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":_salary_number(item.get("annualSalaryMin") or item.get("salaryMin")),
       "salary_max":_salary_number(item.get("annualSalaryMax") or item.get("salaryMax")),
       "salary_period":"year","housing":any(x in str(desc).lower() for x in ["employee housing","staff housing","housing provided","accommodation provided","company housing","on-site housing"]),"relocation":any(x in str(desc).lower() for x in ["relocation assistance","relocation package","relocation support","relocation provided"]),"remote":True,
-      "employment_type":str(item.get("jobType") or "remote")
+      "employment_type":", ".join(str(x) for x in item.get("jobType",[])) if isinstance(item.get("jobType"),list) else str(item.get("jobType") or "remote")
     }
 
 def _remotive_record(item):
