@@ -663,7 +663,9 @@ def _gstate(change=None, reserve=None, result=None):
         if result is not None:
             conn.execute("UPDATE gemini_review SET report=?, fingerprint=CASE WHEN ? THEN fingerprint ELSE '' END WHERE id=1",result)
         conn.commit()
-        row = dict(conn.execute("SELECT enabled,last,report FROM gemini_review WHERE id=1").fetchone())
+        row = dict(conn.execute("SELECT enabled,last,report,fingerprint FROM gemini_review WHERE id=1").fetchone())
+        if '"job_matches"' in row.pop("fingerprint",""):
+            row["report"] = "Earlier review withdrawn. Remote jobs require applications. Bounty bids are tracked separately. The next review will cover Bounty only."
         return {**row,"access":_g_access}
     finally:
         conn.close()
@@ -724,18 +726,19 @@ async def _gcycle():
             return
         metrics = {"checked":scan.get("candidate_count"),"eligible":scan.get("eligible_count"),
                    "new_bids":scan.get("placed"),"recorded_bids":bids.get("bids_placed"),
-                   "hires":sup.get("new_hires_detected"),"completed":sup.get("completed_count"),
-                   "job_matches":len(_market_feed["jobs"]) if _market_feed["state"]=="checked" else None}
+                   "hires":sup.get("new_hires_detected"),"completed":sup.get("completed_count")}
         for k,v in list(metrics.items()):
             if type(v) is not int:
                 metrics[k] = None
         if metrics["checked"] is None:
             return
+        skipped = scan.get("skipped") or {}
+        metrics["already_active_or_blocked"] = sum(n for reason,n in skipped.items() if "already active" in reason.lower() and type(n) is int)
         raw = json.dumps(metrics,sort_keys=True)
         if not await asyncio.to_thread(_gstate,reserve=raw):
             return
         try:
-            prompt = ("Review this work pipeline. Job matches are separate from bounty bids. "
+            prompt = ("Review only the Bounty marketplace. Never discuss employment applications or job matches. Zero new bids does not mean zero recorded bids. Never recommend duplicate bids. Use plain text without markdown. "
                       "Latest scan counts and recorded totals may cover different periods. Null means unknown. "
                       "In under 90 words give the likeliest blocker, a no-cost test within current bidding rules, "
                       "and a metric. No claims of action, no new spending, no invented causes. "+raw)
@@ -1066,7 +1069,7 @@ a{color:#87f6dc}main{max-width:980px}.stats{display:grid;grid-template-columns:r
 <svg viewBox="0 0 360 200" aria-hidden="true"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdc91"/><stop offset="1" stop-color="#ff6398"/></linearGradient><g id="desk"><path fill="#171937" d="M0 42l48-22 57 26-48 23z"/><path fill="#967ef6" d="M0 42l57 26v30L0 72z"/><path fill="#564693" d="M57 68l48-22v30L57 98z"/><path fill="#82f4df" d="M58 22l34 14v-24L58 0z"/><circle cx="30" cy="25" r="12" fill="#ffceac"/><path d="M18 25q0-23 23-9l1 6-13-4-4 8z" fill="#24203b"/><path fill="currentColor" d="M12 49q2-24 24-13l17 14-8 8-10-7v9z"/></g></defs><circle fill="url(#sky)" cx="186" cy="75" r="68"/><path stroke="#362552" stroke-width="5" d="M110 78h150M110 92h150M110 106h150"/><path fill="#1b1b3d" d="M7 128V71h29v19h26V42h25v64h26V79h32v45h91V92h33V57h17V36h18v71h12V62h31v66z"/><path fill="#56458b" d="M4 120l169-57 180 58-171 78z"/><use href="#desk" x="29" y="58" color="#ffd28f"/><use href="#desk" x="221" y="58" color="#ff92b6"/><use href="#desk" x="125" y="96" color="#75e7ce"/></svg></section>
 <div class="stats"><div><small>Tasks seen</small><b id="seen">—</b></div><div><small>Bids placed</small><b id="bids">—</b></div><div><small>Active jobs</small><b id="jobs">—</b></div><div><small>Payout records</small><b id="paid">—</b></div></div>
 <div class="row"><aside id="sync" role="status">Checking your office…</aside><button id="refresh">Refresh</button></div>
-<section id="leads" style="overflow-wrap:anywhere;margin-top:14px"><span class="tag">Opportunity desk</span><h2>Remote work & bid review</h2><aside id="summary">Morgan checks US remote estimating jobs hourly. Jordan reviews unclear scopes.</aside><button id="unlockDesk">Owner sign in</button><div id="gem" hidden><h3>Gemini background review</h3><aside id="gemState"></aside><p id="gemReport" style="white-space:pre-wrap"></p><aside>Shares activity counts only with Google. Up to 4 attempts per 24 hours. Paid projects may incur charges. Advice only.</aside><button id="gemSwitch">Enable Gemini</button></div><div id="offers"></div><aside>Job source · <a href="https://himalayas.app" rel="noopener noreferrer" target="_blank">Himalayas</a> · Verify location and requirements before applying.</aside></section><details style="padding:12px"><summary>Team briefing · Ask all 3</summary><label for="directive">One-time review · advice only</label><textarea id="directive" rows="6" maxlength="1200">Our first goal is one confirmed payment, then $200/week net. Use your role and current evidence. Identify the biggest blocker. Morgan: rank fresh leads by likely time to payment and fit. Jordan: explain skipped bids and propose one change within existing limits. Taylor: check for stalled assignments and missing payouts. Answer only for your own role. Give one specific next action, one alternative if blocked, and the measurable result to check next. If evidence is missing, say exactly what is missing. Never invent activity, send messages, spend money or count bids as earnings.</textarea><button class="go" id="briefTeam">Ask all 3 · OpenRouter Free</button><div id="briefOutput" style="white-space:pre-wrap;overflow-wrap:anywhere"></div></details><section id="report"><span class="tag">Next step</span><h2 id="focus">Checking assignments…</h2><p id="reason"></p><button id="review">Review with Jordan ↓</button></section>
+<section id="leads" style="overflow-wrap:anywhere;margin-top:14px"><span class="tag">Opportunity desk</span><h2>Remote work & bid review</h2><aside id="summary">Morgan checks US remote estimating jobs hourly. Jordan reviews unclear scopes.</aside><button id="unlockDesk">Owner sign in</button><div id="gem" hidden><h3>Gemini · Bounty review</h3><aside id="gemState"></aside><p id="gemReport" style="white-space:pre-wrap"></p><aside>Shares activity counts only with Google. Up to 4 attempts per 24 hours. Paid projects may incur charges. Advice only.</aside><button id="gemSwitch">Enable Gemini</button></div><div id="offers"></div><aside>Job source · <a href="https://himalayas.app" rel="noopener noreferrer" target="_blank">Himalayas</a> · Verify location and requirements before applying.</aside></section><details style="padding:12px"><summary>Team briefing · Ask all 3</summary><label for="directive">One-time review · advice only</label><textarea id="directive" rows="6" maxlength="1200">Our first goal is one confirmed payment, then $200/week net. Use your role and current evidence. Identify the biggest blocker. Morgan: rank fresh leads by likely time to payment and fit. Jordan: explain skipped bids and propose one change within existing limits. Taylor: check for stalled assignments and missing payouts. Answer only for your own role. Give one specific next action, one alternative if blocked, and the measurable result to check next. If evidence is missing, say exactly what is missing. Never invent activity, send messages, spend money or count bids as earnings.</textarea><button class="go" id="briefTeam">Ask all 3 · OpenRouter Free</button><div id="briefOutput" style="white-space:pre-wrap;overflow-wrap:anywhere"></div></details><section id="report"><span class="tag">Next step</span><h2 id="focus">Checking assignments…</h2><p id="reason"></p><button id="review">Review with Jordan ↓</button></section>
 <div class="grid"><article><h2>Your team</h2><aside>Choose a desk to see its latest work.</aside><div class="crew" id="crew"></div>
 <details><summary>Paper trading · simulation</summary><div class="crew" id="lab"></div></details>
 <div class="row"><a href="/bots">Bot Studio</a><a href="/hq">Full controls</a><a href="/preview">Draft tools</a></div></article>
@@ -1087,7 +1090,7 @@ const team=[
 ...['Avery','Blake','Cameron','Devon'].map((n,i)=>[n,['Fundamentals','Contract rules','Quantitative analysis','Contrarian review'][i],'trader_'+['fundamentals','rules','quant','contrarian'][i],'Summarize your paper-only findings and uncertainties.'])];
 let token=get(tokenKey)||'',current=1,focus=1,loading=false,busy=false,records=[],controls={},threads=team.map(()=>[]),drafts=team.map(()=>''),epoch=0;
 const buttons=team.map(([name,role],i)=>{let b=document.createElement('button');b.innerHTML='<span class="face">'+name[0]+'</span><span>'+name+'<em>'+role+'</em><em></em></span>';b.onclick=()=>choose(i);$(i<3?'crew':'lab').append(b);return b});
-const date=x=>Number.isFinite(Date.parse(x))?new Date(x).toLocaleString():'Unknown',fresh=x=>{let d=Date.now()-Date.parse(x);return d>=-60000&&d<900000},num=x=>Number.isFinite(x)?x:'—';
+const date=x=>x!=null&&x!==''&&Number.isFinite(new Date(x).getTime())?new Date(x).toLocaleString():'Unknown',fresh=x=>{let d=Date.now()-Date.parse(x);return d>=-60000&&d<900000},num=x=>Number.isFinite(x)?x:'—';
 function render(){
  buttons.forEach((b,i)=>{b.setAttribute('aria-pressed',i===current);b.querySelector('em:last-child').textContent=state(i)});
  const [name,role,id]=team[current],r=records[current]||{};
@@ -1122,7 +1125,7 @@ $('briefTeam').onclick=async()=>{
 function showGem(g){
  $('gem').hidden=false;
  put('gemState',(g.enabled?'Enabled':'Off')+' · Model '+g.access+(g.last?' · Last attempt '+date(g.last*1000):''));
- put('gemReport',g.report||'Runs when fresh counts change, at least six hours apart.');
+ put('gemReport',g.report?.replaceAll('**','')||'Runs when fresh counts change, at least six hours apart.');
  put('gemSwitch',g.enabled?'Pause Gemini':'Enable Gemini');
  $('gemSwitch').disabled=!g.enabled&&g.access!=='ready';
  $('gemSwitch').onclick=async()=>{
@@ -1144,7 +1147,7 @@ async function discovery(){
  if(!res.ok)throw Error();
  let d=await res.json();if(ver!==epoch||auth!==token)return;
  $('unlockDesk').hidden=true;showGem(d.gemini);
- put('summary','Morgan · '+d.state+(d.checked?' '+date(d.checked*1000):'')+' · '+d.jobs.length+' matches · '+d.review.length+' scope reviews');
+ put('summary','Morgan · '+d.state+(d.checked?' '+date(d.checked*1000):'')+' · '+d.jobs.length+' remote jobs · '+d.review.length+' Bounty reviews');
  if(lastFeed===JSON.stringify(d))return;
  let box=$('offers');box.replaceChildren();
  for(let j of d.jobs){
