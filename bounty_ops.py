@@ -2,7 +2,7 @@
 
 Creates the approved public agent once, stores its credentials only on the
 persistent server volume, saves its public Agent Card, and polls open Bounties.
-It never bids, claims, messages owners, submits work, or moves money.
+Screened bidding is controlled by owner settings. Submission requires explicit approval.
 """
 import asyncio
 import json
@@ -558,7 +558,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
         ).fetchone()
         conn.close()
         if existing and existing["status"] in ("active", "blocked"):
-            decision(title, "A bid is already active or this Bounty is blocked pending operator action.")
+            decision(title, "A bid is already active in local records." if existing["status"]=="active" else "Blocked pending operator action.")
             continue
         if existing and existing["status"] == "error" and existing["attempted_at"] and existing["attempted_at"] >= retry_cutoff:
             decision(title, "Previous API error is in the 10-minute retry cooldown.")
@@ -742,9 +742,10 @@ async def scan_bounties() -> dict:
                 )
             conn.commit()
             conn.close()
-            await _place_screened_bids(client, key, list(collected.values()))
+            # Existing customers take priority, including when bidding fails.
             work_sync = await _sync_accepted_work(client, key)
             state["work_queue_sync"] = work_sync
+            await _place_screened_bids(client, key, list(collected.values()))
             readiness = agent_info.get("readiness") or {}
             payouts = agent_info.get("payouts") or {}
             state.update({
@@ -1231,10 +1232,21 @@ def bounty_work_queue(limit: int = 50) -> dict:
         except (TypeError, ValueError):
             item["work_packet"] = None
         item["payout_usd"] = round(item["payout_cents"] / 100, 2) if item.get("payout_cents") is not None else None
+        if item.get("status")=="claimed":
+            packet = item.get("work_packet") or {}
+            draft = (packet.get("internal_draft") or {}).get("text") or ""
+            checks = []
+            if not draft.strip():
+                checks.append("Draft needed")
+            if not item.get("verification") or not packet.get("acceptance_checklist"):
+                checks.append("Check missing acceptance criteria")
+            if any(term in draft.lower() for term in ("[insert","[your","tbd","todo","placeholder")):
+                checks.append("Resolve draft placeholders")
+            item["review_flags"] = checks or ["Verify facts and acceptance criteria before owner approval"]
         items.append(item)
     return {"total_assignments_seen": int(total or 0), "active_assignments": int(active or 0),
             "last_sync": state.get("work_queue_sync", {}).get("last_sync"),
-            "mode": "read-only; drafts and external submissions are not automated",
+            "mode": "Internal drafts for supported assignments only. Owner review required before submission.",
             "assignments": items}
 
 
