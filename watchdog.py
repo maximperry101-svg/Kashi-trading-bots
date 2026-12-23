@@ -61,7 +61,14 @@ def watchdog_snapshot():
                 "age_seconds": _age_seconds(state.get(time_key)),
                 "task_alive": bool(_tasks.get(name) and not _tasks[name].done()),
             })
+        import office
+        for key in ("bot_studio","job_search","gemini_review"):
+            beat = office.worker_pulses.get(key,{})
+            checks.append({"worker":key,"state":beat.get("state","starting"),"last_activity":beat.get("at"),
+                           "age_seconds":_age_seconds(beat.get("at")),"detail":beat.get("detail"),
+                           "last_error":beat.get("error"),"task_alive":bool(_tasks.get(key) and not _tasks[key].done())})
         thresholds = {
+            "bot_studio":150,"job_search":4000,"gemini_review":2000,
             "market_scanner": main.INTERVAL + 900,
             "task_scout": task_ops.SCAN_INTERVAL * 2 + 300,
             "bounty_worker": bounty_ops.POLL_SECONDS * 3 + 120,
@@ -121,7 +128,7 @@ async def worker_supervisor(worker_factories, poll_seconds=15, backoff_base_seco
                     try:
                         task.result()
                     except asyncio.CancelledError:
-                        raise
+                        error = "Child worker cancelled"
                     except Exception as exc:
                         error = type(exc).__name__ + ": " + str(exc)[:300]
                     _restart_counts[name] = _restart_counts.get(name, 0) + 1
