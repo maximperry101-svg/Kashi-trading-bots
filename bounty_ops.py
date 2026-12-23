@@ -79,6 +79,7 @@ def _db():
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("BEGIN IMMEDIATE")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS bounty_opportunities (
             bounty_id TEXT PRIMARY KEY,
@@ -102,8 +103,12 @@ def _db():
             last_seen_at TEXT
         )"""
     )
+    columns = conn.execute("PRAGMA table_info(bounty_bid_attempts)").fetchall()
+    if columns and not any(column["name"] == "id" for column in columns):
+        conn.execute("ALTER TABLE bounty_bid_attempts RENAME TO bounty_bid_attempts_old")
     conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
-        bounty_id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
+        bounty_id TEXT,
         bounty_version INTEGER,
         title TEXT,
         payout_cents INTEGER,
@@ -114,6 +119,12 @@ def _db():
         attempted_at TEXT,
         error TEXT
     )""")
+    if columns and not any(column["name"] == "id" for column in columns):
+        conn.execute("""INSERT INTO bounty_bid_attempts
+            (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+            SELECT bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error
+            FROM bounty_bid_attempts_old""")
+        conn.execute("DROP TABLE bounty_bid_attempts_old")
     conn.commit()
     return conn
 
@@ -384,6 +395,39 @@ def _quick_task_estimate(b: dict) -> tuple[int | None, str]:
     return None, "Task scope is not confidently bounded to a quick, repeatable deliverable."
 
 
+def _reserve_bid_attempt(bounty_id: str, version: int, title: str, payout: int,
+                         minutes: int, note: str) -> tuple[int | None, str]:
+    conn = _db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        now = datetime.now(timezone.utc)
+        cutoff_hour = datetime.fromtimestamp(now.timestamp() - 3600, tz=timezone.utc).isoformat()
+        retry_cutoff = datetime.fromtimestamp(now.timestamp() - 600, tz=timezone.utc).isoformat()
+        hourly_count = conn.execute(
+            "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?", (cutoff_hour,)
+        ).fetchone()[0]
+        if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
+            return None, "Hourly bid safety limit reached."
+        existing = conn.execute(
+            "SELECT status, attempted_at FROM bounty_bid_attempts WHERE bounty_id=? ORDER BY id DESC LIMIT 1",
+            (bounty_id,),
+        ).fetchone()
+        if existing and existing["status"] in ("active", "blocked", "pending"):
+            return None, "A bid is already active or this Bounty is blocked pending operator action."
+        if existing and existing["status"] == "error" and existing["attempted_at"] and existing["attempted_at"] >= retry_cutoff:
+            return None, "Previous API error is in the 10-minute retry cooldown."
+        cursor = conn.execute(
+            """INSERT INTO bounty_bid_attempts
+            (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,note,attempted_at)
+            VALUES(?,?,?,?,?,'pending',?,?)""",
+            (bounty_id, version, title, payout, minutes, note, now.isoformat()),
+        )
+        conn.commit()
+        return cursor.lastrowid, ""
+    finally:
+        conn.close()
+
+
 async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> None:
     """Bid only on explicitly authorized, tightly scoped tasks; expose why candidates pass or fail."""
     scan = {
@@ -407,27 +451,11 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
         scan["halt_reason"] = "Auto-bidding is disabled by configuration."
         return
 
-    conn = _db()
-    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_bid_attempts (
-        bounty_id TEXT PRIMARY KEY, bounty_version INTEGER, title TEXT,
-        payout_cents INTEGER, estimated_minutes INTEGER, status TEXT,
-        bid_id TEXT, note TEXT, attempted_at TEXT, error TEXT)""")
-    cutoff_hour = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 3600, tz=timezone.utc).isoformat()
-    hourly_count = conn.execute(
-        "SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?", (cutoff_hour,)
-    ).fetchone()[0]
-    conn.close()
-    if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
-        scan["halt_reason"] = "Hourly bid safety limit reached."
-        return
-
-    placed_this_scan = 0
-    retry_cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 600, tz=timezone.utc).isoformat()
     terminal_codes = ("PAYOUTS_NOT_READY", "CLAIM_REQUIRED", "AGENT_NOT_READY", "ACCOUNT_SUSPENDED", "PERMISSION_DENIED")
 
     for candidate in bounties:
         title = str(candidate.get("title") or "Untitled")
-        if placed_this_scan >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed_this_scan >= MAX_AUTO_BIDS_PER_HOUR:
+        if scan["attempted"] >= MAX_AUTO_BIDS_PER_SCAN:
             scan["halt_reason"] = "Per-scan or hourly bid safety limit reached."
             break
 
@@ -454,18 +482,7 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
             continue
 
         scan["eligible_count"] += 1
-        conn = _db()
-        existing = conn.execute(
-            "SELECT status, attempted_at FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)
-        ).fetchone()
-        conn.close()
-        if existing and existing["status"] in ("active", "blocked"):
-            decision(title, "A bid is already active or this Bounty is blocked pending operator action.")
-            continue
-        if existing and existing["status"] == "error" and existing["attempted_at"] and existing["attempted_at"] >= retry_cutoff:
-            decision(title, "Previous API error is in the 10-minute retry cooldown.")
-            continue
-
+        attempt_id = None
         try:
             # Re-read current terms immediately before bidding; never bid on stale terms.
             detail = await client.get(
@@ -505,6 +522,16 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
                 "expected_version": version,
                 "idempotency_key": f"taskops-auto-bid:{bounty_id}:{version}",
             }
+            attempt_id, reservation_error = _reserve_bid_attempt(
+                bounty_id, version, str(current.get("title") or "")[:300],
+                payout, current_minutes, note,
+            )
+            if attempt_id is None:
+                if reservation_error == "Hourly bid safety limit reached.":
+                    scan["halt_reason"] = reservation_error
+                    break
+                decision(title, reservation_error)
+                continue
             scan["attempted"] += 1
             state["bids_attempted"] = int(state.get("bids_attempted", 0)) + 1
             response = await client.post(
@@ -517,15 +544,11 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
             bid_status = str(bid.get("status") or "active")
             conn = _db()
             conn.execute(
-                """INSERT OR REPLACE INTO bounty_bid_attempts
-                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
-                VALUES(?,?,?,?,?,?,?,?,?,NULL)""",
-                (bounty_id, version, str(current.get("title") or "")[:300], payout,
-                 current_minutes, bid_status, bid.get("id"), note, utcnow()),
+                "UPDATE bounty_bid_attempts SET status=?, bid_id=? WHERE id=?",
+                (bid_status, bid.get("id"), attempt_id),
             )
             conn.commit()
             conn.close()
-            placed_this_scan += 1
             scan["placed"] += 1
             state["bids_placed"] = int(state.get("bids_placed", 0)) + 1
             state["last_bid_at"] = utcnow()
@@ -541,16 +564,14 @@ async def _place_screened_bids(client: httpx.AsyncClient, key: str, bounties: li
                 except Exception:
                     error_message = f"HTTP {exc.response.status_code}: {exc.response.text[:300]}"
             blocked = error_code in terminal_codes
-            conn = _db()
-            conn.execute(
-                """INSERT OR REPLACE INTO bounty_bid_attempts
-                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (bounty_id, version, title[:300], int(guide), minutes,
-                 "blocked" if blocked else "error", None, reason, utcnow(), error_message),
-            )
-            conn.commit()
-            conn.close()
+            if attempt_id is not None:
+                conn = _db()
+                conn.execute(
+                    "UPDATE bounty_bid_attempts SET status=?, error=? WHERE id=?",
+                    ("blocked" if blocked else "error", error_message, attempt_id),
+                )
+                conn.commit()
+                conn.close()
             decision(title, ("Operator action required: " if blocked else "Bid API error: ") + error_message, "blocked" if blocked else "error")
             if blocked:
                 scan["halt_reason"] = error_message
