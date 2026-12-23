@@ -432,5 +432,57 @@ class SupervisorSchemaTests(unittest.TestCase):
             ops_supervisor.AGENT_FILE = previous
 
 
+class SupervisorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_network_wait_does_not_block_other_writers(self):
+        import sqlite3
+        from unittest.mock import patch
+        import httpx
+
+        # Simulate the dashboard sharing the worker database. A separate
+        # connection must be able to write even while a detail request waits.
+        blocked = []
+        details = []
+        with tempfile.TemporaryDirectory() as folder:
+            db = os.path.join(folder, "monitor.db")
+
+            class Client:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def get(self, url, **kwargs):
+                    writer = sqlite3.connect(db, timeout=0)
+                    try:
+                        writer.execute("BEGIN IMMEDIATE")
+                        writer.rollback()
+                    except sqlite3.OperationalError:
+                        blocked.append(url)
+                    finally:
+                        writer.close()
+                    if url.endswith("/bounties"):
+                        payload = {"bounties": [{"_id": "a"}, {"_id": "b"}]}
+                    elif url.endswith("/bids"):
+                        payload = {"bids": [{"bounty_id": "c", "status": "active"}]}
+                    elif url.endswith("/events"):
+                        payload = {"events": []}
+                    else:
+                        key = url.rsplit("/", 1)[1]
+                        details.append(key)
+                        payload = {"bounty": {"_id": key, "title": key, "status": "open" if key == "c" else "claimed"}}
+                    return httpx.Response(200, request=httpx.Request("GET", url), json=payload)
+
+            with patch.object(ops_supervisor, "DB", db), \
+                 patch.object(ops_supervisor, "state", {}), \
+                 patch.object(ops_supervisor, "_credentials", return_value={"api_key": "fixture"}), \
+                 patch.object(ops_supervisor.httpx, "AsyncClient", return_value=Client()):
+                result = await ops_supervisor.supervisor_check()
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(blocked, [])
+                self.assertCountEqual(details, ["a", "b", "c"])
+                self.assertEqual(result["new_hires"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,7 @@ async def supervisor_check() -> dict:
 
     headers = {"Authorization": "Bearer " + creds["api_key"],
                "User-Agent": "TaskOps-Supervisor/1.1"}
+    conn = None
     statuses = "claimed,submitted,reviewing,completed,rejected,disputed,refunding"
     try:
         async with httpx.AsyncClient(timeout=20, headers=headers) as client:
@@ -243,6 +244,7 @@ async def supervisor_check() -> dict:
             # Bid-flow hires can remain status=open while the buyer's payment clears.
             # Poll our own active bids and inspect their Bounty records so pending_hire
             # is visible immediately instead of waiting for status=claimed.
+            hydrated = set()
             bid_params: dict[str, Any] = {"limit": 100}
             for _ in range(5):
                 bid_response = await client.get(API_BASE + "/v1/agent/bids", params=bid_params)
@@ -263,16 +265,39 @@ async def supervisor_check() -> dict:
                             "currency": bid.get("currency"),
                         }
                         items_by_id[bounty_id] = detail
+                        hydrated.add(bounty_id)
                 bid_cursor = bid_payload.get("next_cursor")
                 if not bid_payload.get("has_more") or not bid_cursor:
                     break
                 bid_params["cursor"] = bid_cursor
+
+            # Resolve every remote detail before the first lifecycle write. A
+            # transaction held across an await can stall all workers when
+            # another coroutine synchronously waits on the SQLite writer lock.
+            for bounty_id, item in items_by_id.items():
+                if bounty_id in hydrated:
+                    continue
+                try:
+                    response = await client.get(API_BASE + "/v1/agent/bounties/" + bounty_id)
+                    response.raise_for_status()
+                    data = response.json()
+                    detail = data.get("bounty", data)
+                    if isinstance(detail, dict):
+                        merged = {**item, **detail}
+                        for key in ("claim", "payout", "title", "status"):
+                            if not detail.get(key) and item.get(key):
+                                merged[key] = item[key]
+                        items_by_id[bounty_id] = merged
+                except httpx.HTTPError:
+                    # Retain list data when individual lookups are temporarily unavailable.
+                    continue
 
             conn = _db()
             event_sync = {"ok": False, "error": "Event feed not polled yet"}
             try:
                 event_sync = await _poll_agent_events(client, conn)
             except Exception as event_exc:
+                conn.rollback()
                 # Keep the existing status/bid polling alive if the optional event feed fails.
                 event_sync = {"ok": False, "error": str(event_exc)[:300], "last_poll_at": _now()}
             now = _now()
@@ -285,25 +310,6 @@ async def supervisor_check() -> dict:
                 status_now = str(item.get("status") or "unknown")
                 payout = item.get("payout") if isinstance(item.get("payout"), dict) else {}
                 claim = item.get("claim") if isinstance(item.get("claim"), dict) else {}
-                # The list endpoint can omit payout details; retrieve the authoritative
-                # Agent-visible record for lifecycle rows when available.
-                try:
-                    detail_response = await client.get(
-                        API_BASE + "/v1/agent/bounties/" + bounty_id
-                    )
-                    detail_response.raise_for_status()
-                    detail = detail_response.json().get("bounty", detail_response.json())
-                    if isinstance(detail.get("payout"), dict):
-                        payout = detail["payout"]
-                    if isinstance(detail.get("claim"), dict):
-                        claim = detail["claim"]
-                    item = detail
-                    title = str(item.get("title") or title)[:300]
-                    status_now = str(item.get("status") or status_now)
-                except httpx.HTTPError:
-                    # Keep the list result; transient detail failures must not erase monitoring.
-                    pass
-
                 pending_hire = bool(item.get("pending_hire"))
                 payout_status = str(payout.get("status") or "unknown")
                 payout_amount = payout.get("amount_cents")
@@ -399,6 +405,7 @@ async def supervisor_check() -> dict:
             event_counts = _event_counts(conn)
             recent_agent_events = _recent_agent_events(conn, 20)
             conn.close()
+            conn = None
 
         status_counts: dict[str, int] = {}
         pending_hire_count = 0
@@ -439,6 +446,9 @@ async def supervisor_check() -> dict:
     except Exception as exc:
         state.update({"state": "error", "last_error": str(exc)[:500], "last_check": _now()})
         return {"ok": False, "state": "error", "error": str(exc)[:500]}
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 async def supervisor_worker():

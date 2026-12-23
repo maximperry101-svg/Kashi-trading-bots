@@ -2358,7 +2358,7 @@ Our first goal is one confirmed payment, then $200/week net. Use your role and c
             (failures
               ? failures === namesForApi.length
                 ? "Offline · "
-                : failures + " checks failed · "
+                : failures === 1 ? missing[0] + " unavailable · " : failures + " checks failed · "
               : "Checked ") + new Date().toLocaleTimeString(),
           );
           render();
