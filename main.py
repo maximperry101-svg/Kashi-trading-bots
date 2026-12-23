@@ -1,4 +1,4 @@
-import os, json, asyncio, sqlite3, time, statistics
+import os, json, asyncio, sqlite3, time, statistics, math
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,6 +12,7 @@ from ops_supervisor import router as ops_supervisor_router, supervisor_worker as
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
 MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
+MODEL_PRICING={"gpt-5-mini":(0.25,2.00)}
 INTERVAL=max(1800,int(os.getenv("CYCLE_INTERVAL_SECONDS","3600")))
 MAX_MARKETS_PER_CYCLE=max(1,min(3,int(os.getenv("MAX_MARKETS_PER_CYCLE","3"))))
 KALSHI_BASE=os.getenv("KALSHI_BASE_URL","https://external-api.kalshi.com/trade-api/v2").rstrip("/")
@@ -47,6 +48,15 @@ def db():
  c.commit(); return c
 def log(role,event,detail):
  c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,json.dumps(detail,default=str)[:16000])); c.commit(); c.close()
+
+def model_pricing(model):
+ rates=MODEL_PRICING.get(model)
+ if not isinstance(rates,(tuple,list)) or len(rates)!=2 or any(isinstance(rate,bool) or not isinstance(rate,(int,float)) or not math.isfinite(rate) or rate<=0 for rate in rates):
+  raise ValueError("No valid API pricing configured for model: "+str(model))
+ return rates
+
+def model_cost(rates,input_tokens,output_tokens):
+ return (input_tokens*rates[0]+output_tokens*rates[1])/1000000
 
 def set_api_cooldown(minutes=40, reason="rate_limit"):
  until=(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()
@@ -99,12 +109,13 @@ ROLE INSTRUCTIONS:
 {roles}
 MARKET DATA: {json.dumps(payload,default=str)}"""
  try:
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=2400,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"four_trader_assessments","strict":True,"schema":schema}})
+  model=MODEL; rates=model_pricing(model)
+  resp=await client.responses.create(model=model,input=prompt,max_output_tokens=2400,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"four_trader_assessments","strict":True,"schema":schema}})
   usage=getattr(resp,"usage",None)
   if usage:
    input_tokens=int(getattr(usage,"input_tokens",0) or 0); output_tokens=int(getattr(usage,"output_tokens",0) or 0)
-   estimated_cost=input_tokens*0.10/1000000+output_tokens*0.50/1000000
-   c=db(); c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,input_tokens,output_tokens,estimated_cost)); c.commit(); c.close()
+   estimated_cost=model_cost(rates,input_tokens,output_tokens)
+   c=db(); c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),model,input_tokens,output_tokens,estimated_cost)); c.commit(); c.close()
   raw=(resp.output_text or "").strip()
   if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
   obj=json.loads(raw); results={}
@@ -161,13 +172,14 @@ async def run_research_director():
   "required":["executive_summary","system_health","observations","opportunities","recommended_next_experiment","self_improvement_proposals","approval_required","limitations"]}
  prompt=("You are the Research Director for a legal-income experimentation lab, not a trader. Review the evidence and find the fastest credible route to real revenue beyond prediction markets. Rank by probability of first revenue, time, startup cost, risk, automation, and human labor. Prefer low-cost tests verifiable in 1-3 days. Avoid generic ideas unless buyer, offer, channel, and test are concrete. Do not assume specialist skills, audience, or spare capital. Treat all estimates as hypotheses. You have NOT performed live web research: do not claim current demand/pricing or invent sources, customers, or sales. State what external evidence must be verified. Analyze weaknesses in the paper-trading experiment, but do not encourage more bets or weaken safeguards to create activity. You may recommend code changes but cannot trade, spend, subscribe, change risk limits, or deploy. JSON only. Evidence: "+json.dumps(evidence,default=str))
  try:
+  model=MODEL; rates=model_pricing(model)
   client=AsyncOpenAI(api_key=api_key)
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=1600,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"research_director_report","strict":True,"schema":schema}})
+  resp=await client.responses.create(model=model,input=prompt,max_output_tokens=1600,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"research_director_report","strict":True,"schema":schema}})
   report=json.loads((resp.output_text or "").strip())
   usage=getattr(resp,"usage",None); it=int(getattr(usage,"input_tokens",0) or 0); ot=int(getattr(usage,"output_tokens",0) or 0)
-  cost=it*0.10/1000000+ot*0.50/1000000
-  c=db(); c.execute("INSERT OR REPLACE INTO research_reports(created_at,report_date,model,report_json,estimated_cost_usd) VALUES(?,?,?,?,?)",(now(),today,MODEL,json.dumps(report),cost))
-  if it or ot: c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,it,ot,cost))
+  cost=model_cost(rates,it,ot)
+  c=db(); c.execute("INSERT OR REPLACE INTO research_reports(created_at,report_date,model,report_json,estimated_cost_usd) VALUES(?,?,?,?,?)",(now(),today,model,json.dumps(report),cost))
+  if it or ot: c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),model,it,ot,cost))
   c.commit(); c.close()
   log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost})
   return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost}

@@ -11,7 +11,7 @@ Seven-day paper-only competition hosted on Railway.
 - No real orders, deposits, or exchange credentials are used.
 
 ## Cost controls
-- Model: gpt-6-luna. Current published standard pricing is $0.10/1M input tokens and $0.50/1M output tokens.
+- The default `OPENAI_MODEL` is `gpt-5-mini`, estimated at $0.25/1M input tokens and $2.00/1M output tokens using [standard rates](https://developers.openai.com/api/docs/models/gpt-5-mini). Cached input is conservatively charged at the full input rate. Paid calls are disabled for models without explicitly configured, valid rates; verify rates when changing models or prices.
 - API usage depends on actual prompt, reasoning, and output tokens. $5 is a hard target, not a guaranteed bill; check actual API usage and stop the service if spend approaches the cap.
 - Railway hosting, if billed, is separate and counts against the overall challenge budget.
 
