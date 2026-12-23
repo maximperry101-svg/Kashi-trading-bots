@@ -1,11 +1,23 @@
 """New Life employment intake, scoring and application-draft API."""
-import os, json, sqlite3, httpx, re
+import os, json, sqlite3, httpx, re, hmac
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
+import nl_store, nl_scoring
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
-router=APIRouter(prefix="/api/new-life",tags=["New Life"])
+COOKIE="nl_session"
+def owner_secret(): return os.getenv("NL_OWNER_TOKEN","")
+def is_owner(request:Request):
+    secret=owner_secret()
+    if not secret: return False
+    bearer=request.headers.get("authorization","")
+    if bearer.lower().startswith("bearer ") and hmac.compare_digest(bearer[7:].strip(),secret): return True
+    return nl_store.verify_session(secret,request.cookies.get(COOKIE,""))
+def require_owner(request:Request):
+    if not owner_secret(): raise HTTPException(503,"NL_OWNER_TOKEN is not configured; New Life is locked")
+    if not is_owner(request): raise HTTPException(401,"Owner authentication required")
+router=APIRouter(prefix="/api/new-life",tags=["New Life"],dependencies=[Depends(require_owner)])
 def stamp(): return datetime.now(timezone.utc).isoformat()
 def conn():
     os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
@@ -29,28 +41,29 @@ def conn():
       "target_roles":["painting estimator","estimating assistant","takeoff assistant","project coordinator","production coordinator","facilities technician","maintenance technician","operations associate","customer support","paid trainee"],
       "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":None,"resume_text":""}
       c.execute("INSERT INTO nl_profile VALUES(1,?,?)",(json.dumps(p),stamp()))
-    c.commit(); return c
+    c.commit(); nl_store.ensure_schema(c); return c
 def profile(c):
     return json.loads(c.execute("SELECT data FROM nl_profile WHERE id=1").fetchone()["data"])
 def annual(j):
     v=j.get("salary_max") or j.get("salary_min")
     if v is None:return None
     return float(v)*{"hour":2080,"hourly":2080,"week":52,"month":12,"year":1}.get((j.get("salary_period") or "year").lower(),1)
-def rank(j,p):
-    score=35.0; why=["Baseline relevance score"]
-    text=(j.get("title","")+" "+j.get("description","")).lower()
-    hits=[s for s in p.get("skills",[]) if s.lower() in text]
-    if hits: score+=min(30,5+4*len(hits)); why.append("Skill matches: "+", ".join(hits[:6]))
-    pay=annual(j); floor=float(p.get("minimum_annual_salary_usd") or 0)
-    if pay is not None:
-      if pay>=floor: score+=15; why.append("Pay meets target: $"+format(pay,",.0f")+" annualized")
-      else: score-=min(15,(floor-pay)/max(floor,1)*20); why.append("Pay below target")
-    else: why.append("Pay undisclosed; verify")
-    if j.get("housing"): score+=15; why.append("Housing listed")
-    if j.get("relocation"): score+=8; why.append("Relocation assistance listed")
-    if j.get("remote"): score+=8; why.append("Remote role listed")
-    if (j.get("employment_type") or "").lower() in ("full-time","full time","permanent"): score+=5; why.append("Full-time/permanent")
-    return round(max(0,min(100,score)),1),why
+def rank(j,p,facts=None):
+    score,reasons,_=nl_scoring.score_job(j,p,facts)
+    return score,reasons
+
+def rescore(c,job_id):
+    row=c.execute("SELECT * FROM nl_jobs WHERE id=?",(job_id,)).fetchone()
+    if not row: raise ValueError("job not found")
+    j=dict(row); facts=json.loads(j.get("facts") or "{}")
+    score,reasons,d=nl_scoring.score_job(j,profile(c),facts)
+    c.execute("UPDATE nl_jobs SET score=?,reasons=?,tier=?,missing_verification=?,dedupe_key=?,updated_at=? WHERE id=?",
+      (score,json.dumps(reasons),d["tier"],json.dumps(d["missing"]),nl_scoring.dedupe_key(j["company"],j["title"]),stamp(),job_id))
+    c.commit()
+    return {"job_id":job_id,"score":score,"tier":d["tier"],"surplus":d["estimated_monthly_surplus"]}
+
+def rescore_pending(c):
+    for r in c.execute("SELECT id FROM nl_jobs WHERE tier='' OR tier IS NULL").fetchall(): rescore(c,r["id"])
 
 class JobIn(BaseModel):
     external_id:str|None=None
@@ -67,6 +80,7 @@ class JobIn(BaseModel):
     relocation:bool=False
     remote:bool=False
     employment_type:str=""
+    facts:dict={}
 
 class ProfileIn(BaseModel):
     headline:str|None=None
@@ -112,9 +126,11 @@ def add_job(data:JobIn):
       score,reasons=rank(j,profile(c)); t=stamp()
       c.execute("""INSERT INTO nl_jobs(external_id,title,company,location,url,source,description,salary_min,salary_max,salary_period,housing,relocation,remote,employment_type,status,score,reasons,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
-      ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,location=excluded.location,url=excluded.url,source=excluded.source,description=excluded.description,salary_min=excluded.salary_min,salary_max=excluded.salary_max,salary_period=excluded.salary_period,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,reasons=excluded.reasons,updated_at=excluded.updated_at""",
+      ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,location=excluded.location,url=excluded.url,source=excluded.source,description=excluded.description,salary_min=excluded.salary_min,salary_max=excluded.salary_max,salary_period=excluded.salary_period,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,reasons=excluded.reasons,tier='',updated_at=excluded.updated_at""",
       (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],j["salary_min"],j["salary_max"],j["salary_period"],int(j["housing"]),int(j["relocation"]),int(j["remote"]),j["employment_type"],score,json.dumps(reasons),t,t))
       c.commit()
+      if j["facts"]: c.execute("UPDATE nl_jobs SET facts=? WHERE "+("external_id=?" if j["external_id"] else "id=last_insert_rowid()"),(json.dumps(j["facts"]),)+((j["external_id"],) if j["external_id"] else ()))
+      c.commit(); rescore_pending(c)
       row=c.execute("SELECT * FROM nl_jobs WHERE external_id IS ?",(j["external_id"],)).fetchone() if j["external_id"] else c.execute("SELECT * FROM nl_jobs WHERE id=last_insert_rowid()").fetchone()
       return {"saved":True,"opportunity":dict(row)}
     finally:c.close()
@@ -133,41 +149,43 @@ def jobs(limit:int=50,status_filter:str|None=None):
 
 @router.post("/opportunities/{job_id}/draft")
 def make_draft(job_id:int):
+    """Queue preparation (resume, cover letter, form population). Owner-initiated, so the score threshold is waived."""
     c=conn()
     try:
-      j=c.execute("SELECT * FROM nl_jobs WHERE id=?",(job_id,)).fetchone()
-      if not j:raise HTTPException(404,"Opportunity not found")
-      p=profile(c)
-      draft=("APPLICATION DRAFT — REVIEW BEFORE USE\n\nRole: "+j["title"]+"\nEmployer: "+j["company"]+
-      "\n\nDear Hiring Team,\n\nI am interested in the "+j["title"]+" position with "+j["company"]+
-      ". "+p.get("summary","")+"\n\nRelevant capabilities include: "+", ".join(p.get("skills",[])[:12])+
-      ". I would welcome the opportunity to discuss how my experience and willingness to learn could contribute to your team."+
-      "\n\nSincerely,\n[Applicant name and contact details]\n\nREVIEW REQUIRED: Verify every statement, contact detail, qualification, work authorization and employer requirement.")
-      t=stamp()
-      c.execute("""INSERT INTO nl_apps(job_id,status,draft,created_at,updated_at) VALUES(?,'pending_approval',?,?,?)
-      ON CONFLICT(job_id) DO UPDATE SET status='pending_approval',draft=excluded.draft,updated_at=excluded.updated_at""",(job_id,draft,t,t))
-      c.execute("UPDATE nl_jobs SET status='application_draft',updated_at=? WHERE id=?",(t,job_id));c.commit()
-      a=c.execute("SELECT * FROM nl_apps WHERE job_id=?",(job_id,)).fetchone()
-      return {"created":True,"application":dict(a),"notice":"Draft only; not submitted."}
+      if not c.execute("SELECT 1 FROM nl_jobs WHERE id=?",(job_id,)).fetchone():raise HTTPException(404,"Opportunity not found")
+      tid=nl_store.enqueue(c,"prepare",{"job_id":job_id,"force":True},dedupe_key="prepare:%d"%job_id)
+      return {"queued":bool(tid),"task_id":tid,"notice":"Preparation only; nothing is submitted without your approval."}
     finally:c.close()
 
 @router.get("/applications")
 def applications():
     c=conn()
     try:
-      rows=c.execute("SELECT a.*,j.title,j.company,j.url FROM nl_apps a JOIN nl_jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC").fetchall()
-      return {"count":len(rows),"applications":[dict(x) for x in rows]}
+      rows=c.execute("SELECT a.*,j.title,j.company,j.url,j.score FROM nl_apps a JOIN nl_jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC").fetchall()
+      out=[]
+      for x in rows:
+        d=dict(x)
+        for k in ("fields","missing","owner_answers"): d[k]=json.loads(d.get(k) or "null") or ([] if k!="owner_answers" else {})
+        out.append(d)
+      return {"count":len(out),"applications":out}
     finally:c.close()
 
+class ApproveIn(BaseModel):
+    confirm:bool=False
+
 @router.post("/applications/{application_id}/approve")
-def approve(application_id:int):
+def approve(application_id:int,body:ApproveIn):
+    """Explicit submission authorization. Requires confirm=true and no unresolved sensitive/missing items."""
+    if not body.confirm:raise HTTPException(400,"Set confirm=true to authorize submission")
     c=conn()
     try:
       a=c.execute("SELECT * FROM nl_apps WHERE id=?",(application_id,)).fetchone()
-      if not a:raise HTTPException(404,"Application draft not found")
-      if a["status"]!="pending_approval":raise HTTPException(409,"Only pending drafts can be approved")
+      if not a:raise HTTPException(404,"Application not found")
+      if a["status"]!="pending_approval":raise HTTPException(409,"Only applications awaiting approval can be approved")
+      if json.loads(a["missing"] or "[]"):raise HTTPException(409,"Resolve missing or sensitive items first (UPDATE_PROFILE / answers)")
       t=stamp();c.execute("UPDATE nl_apps SET status='approved',approved_at=?,updated_at=? WHERE id=?",(t,t,application_id));c.commit()
-      return {"approved":True,"notice":"Approval recorded only. This does not submit the application."}
+      tid=nl_store.enqueue(c,"submit",{"app_id":application_id},dedupe_key="submit:%d"%application_id,max_attempts=2)
+      return {"approved":True,"submit_task":tid}
     finally:c.close()
 
 
@@ -212,7 +230,7 @@ def _remotive_record(item):
       "employment_type":item.get("job_type") or "remote"
     }
 
-async def _source_due(c, source, hours):
+def _source_due(c, source, hours):
     row=c.execute("SELECT last_run FROM nl_source_runs WHERE source=?",(source,)).fetchone()
     if not row:return True
     try:
@@ -251,7 +269,7 @@ async def discover_public_jobs(force=False):
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
             salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
-            reasons=excluded.reasons,updated_at=excluded.updated_at""",
+            reasons=excluded.reasons,tier='',updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
              j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
             n+=1
@@ -277,7 +295,7 @@ async def discover_public_jobs(force=False):
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
             salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
-            reasons=excluded.reasons,updated_at=excluded.updated_at""",
+            reasons=excluded.reasons,tier='',updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
              j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
             n+=1
@@ -286,6 +304,7 @@ async def discover_public_jobs(force=False):
         except Exception as exc:
           _source_record(c,"remotive","error",0,str(exc)[:300]); summary["sources"]["remotive"]={"status":"error","error":str(exc)[:200]}
       else: summary["sources"]["remotive"]={"status":"skipped","reason":"six-hour refresh interval"}
+    rescore_pending(c)
     c.close()
     return summary
 

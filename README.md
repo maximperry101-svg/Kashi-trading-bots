@@ -30,3 +30,14 @@ The New Life API is integrated into the FastAPI service:
 Opportunity records persist in the existing SQLite database. The initial profile reflects the applicant's stated painting, field-services, crew-coordination and estimating experience and can be edited through the profile endpoint. Confirm all personal details and qualifications before using a draft.
 
 **Current limitation:** the intake and ranking API is implemented, but live job-board discovery connectors are not yet configured. No applications are submitted automatically. A future connector must respect each job board's terms and rate limits and must send candidates through the same ranking and approval flow.
+
+## New Life command center
+
+Mobile web app at `/new-life` (owner-authenticated). Required Railway variables:
+
+- `NL_OWNER_TOKEN` – owner sign-in secret (everything under `/api/new-life` and the dashboard is locked without it).
+- `NL_ENCRYPTION_KEY` – optional; encrypts the private profile at rest (defaults to a key derived from `NL_OWNER_TOKEN`).
+- `OPENAI_API_KEY` – optional; used only for unresolved form fields (`NL_OPENAI_MODEL`, default `gpt-5-nano`; `NL_DAILY_API_BUDGET_USD`, default `0.50`).
+- `DATABASE_PATH` / `NL_DATA_DIR` – put both on the persistent volume (e.g. `/data`).
+
+Flow: sign in → **UPDATE_PROFILE** (paste private profile; stored encrypted, never committed) → **START** → the director queues discovery, scoring and preparation → review populated applications → **APPROVE_SUBMISSION**. Nothing is submitted without explicit approval; CAPTCHAs are never bypassed (the application is flagged for manual completion); sensitive screening questions always require your answer. Persistent task queue with bounded retries, restart recovery, worker heartbeats and application de-duplication. Run tests with `python -m unittest discover -s tests` (needs `playwright install chromium`).

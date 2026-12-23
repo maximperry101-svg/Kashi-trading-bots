@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from new_life import router as new_life_router, discover_public_jobs
+import nl_routes, nl_engine
 from openai import AsyncOpenAI
 import httpx
 
@@ -384,13 +385,18 @@ async def lifespan(app):
   try: client=AsyncOpenAI(api_key=openai_key())
   except Exception: client=None
  task=asyncio.create_task(worker())
+ nl_stop,nl_tasks=nl_engine.start_workers()
  yield
+ nl_stop.set()
+ for t in nl_tasks: t.cancel()
  task.cancel()
  try: await task
  except asyncio.CancelledError: pass
 
 app=FastAPI(title="Autonomous Company",lifespan=lifespan)
 app.include_router(new_life_router)
+app.include_router(nl_routes.api)
+app.include_router(nl_routes.public)
 
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
