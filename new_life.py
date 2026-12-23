@@ -27,7 +27,7 @@ def conn():
       "summary":"Approximately 16 years of residential and commercial painting experience, including lead-painter responsibilities, high-end residential work, surface preparation, drywall repair, staining, coatings, crew coordination, jobsite sequencing and estimating exposure. Open to paid training and new industries.",
       "skills":["painting","commercial painting","residential painting","lead painter","drywall repair","surface preparation","staining","coatings","crew leadership","jobsite coordination","estimating","customer service","power washing","handyman","quality control","project coordination"],
       "target_roles":["painting estimator","estimating assistant","takeoff assistant","project coordinator","production coordinator","facilities technician","maintenance technician","operations associate","customer support","paid trainee"],
-      "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":40000,"resume_text":""}
+      "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":None,"resume_text":""}
       c.execute("INSERT INTO nl_profile VALUES(1,?,?)",(json.dumps(p),stamp()))
     c.commit(); return c
 def profile(c):
@@ -176,7 +176,7 @@ def approve(application_id:int):
 # Remotive: public remote feed, conservative six-hour refresh and mandatory attribution.
 def _salary_number(value):
     if value is None: return None
-    match=re.search(r"(\d[\d,]*(?:\\.\d+)?)",str(value))
+    match=re.search(r"(\d[\d,]*(?:\.\d+)?)",str(value))
     return float(match.group(1).replace(",","")) if match else None
 
 def _jobicy_record(item):
@@ -199,7 +199,7 @@ def _remotive_record(item):
     company=item.get("company_name") or "Employer not listed"
     desc=item.get("description") or ""
     salary=item.get("salary") or ""
-    nums=re.findall(r"\d[\d,]*(?:\\.\d+)?",str(salary))
+    nums=re.findall(r"\d[\d,]*(?:\.\d+)?",str(salary))
     values=[float(x.replace(",","")) for x in nums]
     return {
       "external_id":"remotive:"+str(item.get("id") or item.get("url") or title+company),
@@ -290,9 +290,9 @@ async def discover_public_jobs(force=False):
     return summary
 
 @router.post("/scan")
-async def scan_jobs(force:bool=False):
-    """Run due public job-feed scans. force=true bypasses local schedule; use sparingly."""
-    return await discover_public_jobs(force=force)
+async def scan_jobs():
+    """Run due public job-feed scans. provider polling windows are always enforced."""
+    return await discover_public_jobs(force=False)
 
 @router.get("/sources")
 def source_status():
