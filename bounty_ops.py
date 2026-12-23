@@ -938,7 +938,8 @@ def _build_work_packet(bounty: dict) -> dict | None:
     ):
         task_type = "single_email_draft"
     elif estimated_minutes is not None:
-        task_type = "public_name_website_list"
+        # Bounded public-source name-and-website lists (already screened by _quick_task_estimate).
+        task_type = "research_list"
     else:
         task_type = "manual_scope_review"
 
@@ -967,7 +968,7 @@ def _build_work_packet(bounty: dict) -> dict | None:
             "One example bid note for a $20 verified-list Bounty.",
         ]
 
-    if task_type == "public_name_website_list":
+    if task_type == "research_list":
         evidence_policy = (
             "Each organization must have a verifiable public source URL and its official website URL. "
             "Do not invent entries, infer missing facts, or collect personal contact details."
@@ -994,12 +995,18 @@ def _build_work_packet(bounty: dict) -> dict | None:
         )
 
     internal_draft = _internal_draft_for_task(task_type, title, description) if estimated_minutes is not None else None
-    return {
+    expected_count = None
+    if task_type == "research_list":
+        expected_count = _research_list_expected_count(title, description, verification_text)
+        # Honest scaffold only: numbered [NEEDS SOURCE] slots, never generated businesses or URLs.
+        internal_draft = _research_list_scaffold(title, expected_count, checklist)
+    packet = {
         "schema_version": 1,
         "bounty_id": str(bounty.get("_id") or ""),
         "title": title,
         "status": (
-            "draft_ready_for_owner_review" if internal_draft
+            "ready_for_research" if task_type == "research_list"
+            else "draft_ready_for_owner_review" if internal_draft
             else "ready_for_research" if estimated_minutes is not None
             else "manual_scope_review"
         ),
@@ -1015,6 +1022,11 @@ def _build_work_packet(bounty: dict) -> dict | None:
         "submission_enabled": False,
         "created_at": utcnow(),
     }
+    if task_type == "research_list":
+        packet["research_list_expected_count"] = expected_count
+        packet["deliverable_status"] = "scaffold_only"
+        packet["draft_source"] = "scaffold"
+    return packet
 
 
 def _ensure_work_queue_schema(conn) -> None:
@@ -1175,9 +1187,28 @@ def _build_approved_submission_payload(bounty_id: str, packet: dict) -> dict | N
     if not isinstance(packet, dict) or packet.get("status") != "draft_ready_for_owner_review":
         return None
     draft_meta = packet.get("internal_draft") if isinstance(packet.get("internal_draft"), dict) else {}
-    ai_text_draft = bool(draft_meta.get("ai_generated")) and packet.get("task_type") not in ("public_name_website_list",)
+    if packet.get("task_type") in RESEARCH_LIST_TASK_TYPES:
+        # Research lists: only owner-supplied/collaborator-supplied, source-linked, owner-reviewed
+        # evidence packets pass. Scaffolds, AI-generated lists, placeholders, and unreviewed
+        # packets stay blocked. The caller still enforces owner auth + approved=true.
+        if _research_list_submission_problems(packet):
+            return None
+        draft_text = str(draft_meta.get("text") or "").strip()
+        if len(draft_text) < 100:
+            return None
+        return {
+            "deliverables": [{
+                "key": "final",
+                "label": "Research list",
+                "mime_type": "text/plain",
+                "type": "text",
+                "data": {"text": draft_text},
+            }],
+            "idempotency_key": f"taskops-owner-submit:{bounty_id}:v1",
+        }
+    ai_text_draft = bool(draft_meta.get("ai_generated")) and packet.get("task_type") not in RESEARCH_LIST_TASK_TYPES
     if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft", "premium_pen_sales_package") and not ai_text_draft:
-        # Research lists and media tasks remain blocked until source collection or media QA exists.
+        # Media and other manual-scope tasks remain blocked until their own QA exists.
         return None
     if ai_text_draft and any(marker in str(draft_meta.get("text") or "").upper() for marker in ("[NEEDS SOURCE]",)):
         # Unverified AI drafts cannot be submitted even with approval.
@@ -1253,6 +1284,9 @@ def bounty_work_queue(limit: int = 50) -> dict:
                 checks.append("Check missing acceptance criteria")
             if any(term in draft.lower() for term in ("[insert","[your","tbd","todo","placeholder")):
                 checks.append("Resolve draft placeholders")
+            if packet.get("task_type") in RESEARCH_LIST_TASK_TYPES:
+                blockers = _research_list_submission_problems({**packet, "status": packet.get("status")})
+                checks = [b for b in blockers] or ["Research list ready: owner may submit after approval"]
             item["review_flags"] = checks or ["Verify facts and acceptance criteria before owner approval"]
         items.append(item)
     return {"total_assignments_seen": int(total or 0), "active_assignments": int(active or 0),
@@ -1539,6 +1573,29 @@ async function submitApprovedDraft(bountyId,button,statusEl){
   await refresh();
  }catch(e){statusEl.textContent='Not submitted: '+e.message;button.disabled=false;}
 }
+async function ownerAuth(){
+ if(!ownerToken){
+  const password=window.prompt('Enter your owner-control password:');
+  if(!password)throw new Error('Owner authorization cancelled.');
+  const login=await fetch('/api/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+  const loginData=await login.json();
+  if(!login.ok)throw new Error(loginData.detail||'Owner login failed.');
+  ownerToken=loginData.token;localStorage.setItem('ai_hq_owner_token',ownerToken);
+ }
+}
+async function saveResearchList(bountyId,content,reviewed,button,statusEl){
+ button.disabled=true;statusEl.textContent='Saving…';
+ try{
+  await ownerAuth();
+  const body=content.trim()?{content:content,owner_reviewed:reviewed}:{owner_reviewed:reviewed};
+  const response=await fetch('/api/bounty/work/'+encodeURIComponent(bountyId)+'/draft',{method:'PUT',headers:{'Authorization':'Bearer '+ownerToken,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json();
+  if(!response.ok){if(response.status===401){ownerToken='';localStorage.removeItem('ai_hq_owner_token');}const d=data.detail;throw new Error(typeof d==='string'?d:(d&&d.problems?d.problems.join(' '):(d&&d.message)||'Save failed.'));}
+  statusEl.textContent='Saved ('+String(data.status||'').replaceAll('_',' ')+'). '+((data.submission_blockers||[]).length?'Blocked: '+data.submission_blockers.join(' '):'Ready for owner-approved submit.');
+  await refresh();
+ }catch(e){statusEl.textContent='Not saved: '+e.message;}
+ button.disabled=false;
+}
 async function refresh(){
  try{
   const r=await fetch('/api/bounty/status');const d=await r.json();const a=d.agent||{};
@@ -1570,13 +1627,24 @@ async function refresh(){
      preview.append(draftText);
      for(const check of packet.internal_draft.qa||[])preview.append(el('p','✓ '+check));
      item.append(preview);
-     if(w.status==='claimed'&&['profile_sample_audit','single_email_draft','premium_pen_sales_package'].includes(packet.task_type)){
+     const isResearchList=['research_list','public_name_website_list'].includes(packet.task_type);
+     const researchListReady=isResearchList&&packet.status==='draft_ready_for_owner_review'&&packet.owner_review&&packet.owner_review.reviewed===true&&!packet.internal_draft.scaffold&&!packet.internal_draft.ai_generated&&!(Array.isArray(w.review_flags)&&w.review_flags.some(f=>f!=='Research list ready: owner may submit after approval'));
+     if(w.status==='claimed'&&(['profile_sample_audit','single_email_draft','premium_pen_sales_package'].includes(packet.task_type)||researchListReady)){
       item.append(el('small','Submission sends this exact text to the Bounty owner. Review it above before proceeding.'));
       const submit=el('button','Submit reviewed draft');submit.type='button';
       const submitStatus=el('small','');
       submit.addEventListener('click',()=>submitApprovedDraft(w.bounty_id,submit,submitStatus));
       item.append(submit,submitStatus);
      }
+    }
+    if(w.status==='claimed'&&['research_list','public_name_website_list'].includes(packet.task_type)){
+     const rlBox=el('details');rlBox.append(el('summary','Research list: paste source-linked evidence (owner only)'));
+     if(Array.isArray(w.review_flags))for(const f of w.review_flags)rlBox.append(el('p','• '+f));
+     const ta=document.createElement('textarea');ta.rows=6;ta.style.width='100%';ta.placeholder='One entry per line: Name | https://website | https://source  (CSV or JSON also accepted)';
+     const lab=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';lab.append(cb,document.createTextNode(' I reviewed every entry against the acceptance criteria and its public source.'));
+     const save=el('button','Save research list');save.type='button';const saveStatus=el('small','');
+     save.addEventListener('click',()=>saveResearchList(w.bounty_id,ta.value,cb.checked,save,saveStatus));
+     rlBox.append(ta,lab,save,saveStatus);item.append(rlBox);
     }
     item.append(el('small',packet.evidence_policy+' Deliverable: '+packet.deliverable_status+'. External submission requires owner login and a separate confirmation.'));
    }else if(w.status==='claimed'){
@@ -1822,6 +1890,9 @@ async def generate_ai_drafts_for_claimed_work(limit: int = 3) -> dict:
         # tasks that need manual scope review; the owner still approves everything.
         if packet.get("internal_draft"):
             continue
+        if packet.get("task_type") in RESEARCH_LIST_TASK_TYPES:
+            # Never let a model invent businesses, brands, or URLs for research lists.
+            continue
         if packet.get("owner_rejected_ai_draft"):
             continue
         attempt = _ai_draft_attempts.get(row["bounty_id"], {"count": 0, "last": 0.0})
@@ -1873,11 +1944,22 @@ def _preserve_existing_draft(existing_json: str | None, packet: dict | None) -> 
         return packet
     if not isinstance(existing, dict):
         return packet
-    if not packet.get("internal_draft") and isinstance(existing.get("internal_draft"), dict):
-        for key in ("internal_draft", "status", "deliverable_status", "draft_source"):
+    fresh_is_scaffold = (
+        packet.get("task_type") in RESEARCH_LIST_TASK_TYPES
+        and isinstance(packet.get("internal_draft"), dict)
+        and bool(packet["internal_draft"].get("scaffold"))
+    )
+    existing_draft = existing.get("internal_draft")
+    keep_existing = isinstance(existing_draft, dict) and (
+        not packet.get("internal_draft")
+        # A fresh research-list scaffold must not wipe supplied evidence or an earlier AI draft.
+        or (fresh_is_scaffold and not existing_draft.get("scaffold"))
+    )
+    if keep_existing:
+        for key in ("internal_draft", "status", "deliverable_status", "draft_source", "research_list_evidence"):
             if key in existing:
                 packet[key] = existing[key]
-    for key in ("owner_review", "owner_rejected_ai_draft"):
+    for key in ("owner_review", "owner_rejected_ai_draft", "research_list_history"):
         if key in existing and key not in packet:
             packet[key] = existing[key]
     return packet
@@ -1933,7 +2015,26 @@ async def api_bounty_collaborate(request: Request):
     conn.close()
     collab_state["drafts_received"] += len(stored)
     collab_state["last_received_at"] = utcnow()
-    return {"ok": True, "stored": stored, "status": "pending_owner_review",
+    # research_list: a collaborator deliverable_draft may populate the evidence packet, but it stays
+    # unreviewed (never owner-reviewed, never submitted) until the owner reviews it.
+    attached = []
+    for item, meta in zip(cleaned, stored):
+        if item["kind"] != "deliverable_draft":
+            continue
+        packet, err = _load_claimed_research_list(item["bounty_id"])
+        if err:
+            continue
+        if (packet.get("owner_review") or {}).get("reviewed") is True:
+            attached.append({"bounty_id": item["bounty_id"], "attached": False, "reason": "owner already reviewed current evidence"})
+            continue
+        packet, problems = _apply_research_list_evidence(packet, {"content": item["content"]}, "collaborator:" + item["source"], False)
+        if problems:
+            attached.append({"bounty_id": item["bounty_id"], "attached": False, "problems": problems[:10]})
+            continue
+        _save_packet(item["bounty_id"], packet)
+        attached.append({"bounty_id": item["bounty_id"], "attached": True, "status": packet.get("status")})
+    research_list_result = {"research_list_evidence": attached} if attached else {}
+    return {"ok": True, "stored": stored, "status": "pending_owner_review", **research_list_result,
             "authority": "Stored for owner review only; no bid, message, or submission was made."}
 
 
@@ -1982,3 +2083,336 @@ def api_bounty_collaboration_drafts(bounty_id: str | None = None, limit: int = 5
         rows = conn.execute("SELECT * FROM bounty_collab_drafts ORDER BY id DESC LIMIT ?", (max(1, min(200, limit)),)).fetchall()
     conn.close()
     return {"drafts": [dict(r) for r in rows], "mode": "owner-review only"}
+
+
+# ---------------------------------------------------------------------------
+# research_list: bounded public-source name/website lists (e.g. "Find 20 ...").
+# The system only builds an honest scaffold. Real entries must be supplied by the
+# owner or a collaborator with public source URLs, and the owner must review them
+# before the existing owner-authenticated, approved=true submit endpoint accepts them.
+# ---------------------------------------------------------------------------
+import csv as _csv
+import io as _io
+from urllib.parse import urlparse as _urlparse
+
+RESEARCH_LIST_TASK_TYPES = ("research_list", "public_name_website_list")  # legacy name kept for stored packets
+RESEARCH_LIST_MAX_ENTRIES = 30
+_RL_PLACEHOLDER_RE = None
+
+
+def _research_list_expected_count(title: str, description: str, verification: str) -> int | None:
+    import re
+    text = (str(title) + " " + str(description) + " " + str(verification)).lower()
+    counts = [int(x) for x in re.findall(
+        r"\b(\d{1,2})\s+(?:(?:distinct|unique|small|local|public|qualified|potential)\s+){0,3}(?:brands?|businesses|companies|organizations|entries|items)\b",
+        text,
+    )]
+    counts = [c for c in counts if 1 <= c <= RESEARCH_LIST_MAX_ENTRIES]
+    return max(counts) if counts else None
+
+
+def _research_list_scaffold(title: str, expected_count: int | None, checklist: list) -> dict:
+    n = expected_count or 1
+    lines = [
+        "RESEARCH LIST: OWNER/COLLABORATOR SOURCE-LINKED EVIDENCE REQUIRED",
+        "",
+        "Assignment: " + str(title),
+        "This scaffold contains no researched entries. No business, brand, website, or contact detail was generated.",
+        "Supply verified rows (name + official website + public source URL) through the owner draft endpoint.",
+        "",
+        "Required entries: " + (str(expected_count) if expected_count else "as stated in the acceptance checklist"),
+        "Acceptance checklist:",
+    ]
+    lines += ["- " + str(c) for c in (checklist or [])]
+    lines += ["", "Rows:"]
+    lines += [f"{i}. [NEEDS SOURCE] name | website | source URL" for i in range(1, n + 1)]
+    lines += ["", "STATUS: awaiting source-linked evidence and owner review. Do not submit this scaffold."]
+    return {
+        "format": "research_list_scaffold",
+        "text": "\n".join(lines),
+        "basis": "Scaffold only; no entries, URLs, or contact details were generated.",
+        "qa": ["Scaffold lists required fields only.", "No entries were invented."],
+        "scaffold": True,
+        "items": [],
+    }
+
+
+def _rl_has_placeholder(value: str) -> bool:
+    import re
+    return bool(re.search(
+        r"(\[\s*tbd\s*\]|\btbd\b|\btodo\b|placeholder|\[insert|\[your\b|needs[ _-]?source|lorem ipsum|\bxxx+\b|\bn/?a\b)",
+        str(value or ""), re.I))
+
+
+def _rl_clean_url(value: Any) -> str | None:
+    url = str(value or "").strip().rstrip(".,;)")
+    if not url:
+        return None
+    if not url.lower().startswith(("http://", "https://")):
+        return None
+    try:
+        host = (_urlparse(url).hostname or "").lower()
+    except ValueError:
+        return None
+    if "." not in host or host in ("example.com", "www.example.com", "example.org", "www.example.org", "localhost"):
+        return None
+    if host.endswith((".example", ".invalid", ".test", ".localhost")):
+        return None
+    return url
+
+
+def _rl_item(raw: dict) -> dict:
+    lower = {str(k).strip().lower(): v for k, v in raw.items()}
+
+    def pick(*names):
+        for n in names:
+            if lower.get(n) not in (None, ""):
+                return lower[n]
+        return ""
+    name = pick("name", "business name", "business_name", "brand", "brand name", "brand_name", "organization", "company")
+    website = pick("website", "website url", "website_url", "url", "official website")
+    source = pick("source url", "source_url", "source", "evidence url", "evidence_url")
+    notes = pick("notes", "note", "location", "address", "riverside address / area", "category", "contact",
+                 "public contact route (phone / contact page / email if on site)")
+    return {"name": str(name).strip(), "website": str(website).strip(), "source_url": str(source).strip(),
+            "notes": str(notes).strip()[:300]}
+
+
+def _rl_parse_text_lines(text: str) -> list[dict]:
+    import re
+    items = []
+    for line in str(text or "").splitlines():
+        urls = re.findall(r"https?://[^\s|,;<>\"']+", line)
+        if not urls:
+            continue
+        head = line.split(urls[0])[0]
+        name = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)])\s*", "", head).strip(" \t|:-\u2014\u2013,")
+        items.append({"name": name, "website": urls[0], "source_url": urls[1] if len(urls) > 1 else urls[0], "notes": ""})
+    return items
+
+
+def parse_research_list_evidence(body: dict) -> tuple[list[dict], list[str]]:
+    """Parse owner/collaborator evidence (items list, JSON, CSV, or text lines). Never generates entries."""
+    problems: list[str] = []
+    items: list[dict] = []
+    if isinstance(body.get("items"), list):
+        items = [_rl_item(x) for x in body["items"] if isinstance(x, dict)]
+        if len(items) != len(body["items"]):
+            problems.append("Every item must be an object with name and website/source URL.")
+        return items, problems
+    content = body.get("content", body.get("text", body.get("csv")))
+    if isinstance(content, list):
+        items = [_rl_item(x) for x in content if isinstance(x, dict)]
+        return items, problems
+    if isinstance(content, dict):
+        content = content.get("items") if isinstance(content.get("items"), list) else None
+        if isinstance(content, list):
+            return [_rl_item(x) for x in content if isinstance(x, dict)], problems
+    if not isinstance(content, str) or not content.strip():
+        return [], ["Provide items, or content as JSON, CSV, or source-linked text lines."]
+    text = content.strip()
+    if text[0] in "[{":
+        try:
+            obj = json.loads(text)
+            rows = obj.get("items") if isinstance(obj, dict) else obj
+            if isinstance(rows, list):
+                return [_rl_item(x) for x in rows if isinstance(x, dict)], problems
+        except ValueError:
+            problems.append("Content looked like JSON but could not be parsed.")
+            return [], problems
+    first = text.splitlines()[0].lower()
+    if "," in first and any(h in first for h in ("name", "brand", "business")) and ("http" not in first):
+        reader = _csv.DictReader(_io.StringIO(text))
+        return [_rl_item(r) for r in reader if isinstance(r, dict)], problems
+    return _rl_parse_text_lines(text), problems
+
+
+def validate_research_list_items(items: list[dict], expected_count: int | None) -> list[str]:
+    problems: list[str] = []
+    if not items:
+        return ["No research list entries supplied."]
+    if len(items) > RESEARCH_LIST_MAX_ENTRIES:
+        problems.append(f"More than {RESEARCH_LIST_MAX_ENTRIES} entries; research lists are capped.")
+    if expected_count and len(items) < expected_count:
+        problems.append(f"Only {len(items)} entries supplied; {expected_count} required.")
+    seen: set[str] = set()
+    for idx, item in enumerate(items, 1):
+        name = str(item.get("name") or "").strip()
+        if len(name) < 2:
+            problems.append(f"Entry {idx}: missing name.")
+        elif _rl_has_placeholder(name):
+            problems.append(f"Entry {idx}: name is a placeholder.")
+        key = name.casefold()
+        if key and key in seen:
+            problems.append(f"Entry {idx}: duplicate name '{name[:60]}'.")
+        seen.add(key)
+        website = _rl_clean_url(item.get("website"))
+        source = _rl_clean_url(item.get("source_url"))
+        if not website and not source:
+            problems.append(f"Entry {idx}: needs a public http(s) website or source URL.")
+        for field in ("website", "source_url", "notes"):
+            value = str(item.get(field) or "")
+            if value and _rl_has_placeholder(value):
+                problems.append(f"Entry {idx}: {field} contains a placeholder.")
+                break
+    return problems
+
+
+def render_research_list(title: str, items: list[dict]) -> str:
+    lines = [str(title or "Research list").strip(), ""]
+    for i, item in enumerate(items, 1):
+        website = _rl_clean_url(item.get("website"))
+        source = _rl_clean_url(item.get("source_url"))
+        bits = [str(item.get("name") or "").strip()]
+        if website:
+            bits.append(website)
+        if source and source != website:
+            bits.append("Source: " + source)
+        if item.get("notes"):
+            bits.append(str(item["notes"]))
+        lines.append(f"{i}. " + " | ".join(bits))
+    lines += ["", f"Total entries: {len(items)}. Each entry is linked to a public source for verification."]
+    return "\n".join(lines)
+
+
+def _research_list_submission_problems(packet: dict) -> list[str]:
+    """Empty list means the research-list packet may be submitted after owner auth + approved=true."""
+    if not isinstance(packet, dict) or packet.get("task_type") not in RESEARCH_LIST_TASK_TYPES:
+        return ["Not a research list."]
+    problems: list[str] = []
+    if packet.get("status") != "draft_ready_for_owner_review":
+        problems.append("Research list is not ready for owner review.")
+    draft = packet.get("internal_draft") if isinstance(packet.get("internal_draft"), dict) else {}
+    if not draft or draft.get("scaffold"):
+        problems.append("Only the scaffold exists; source-linked evidence is required.")
+    if draft.get("ai_generated") or str(packet.get("draft_source") or "").startswith("ai:"):
+        problems.append("AI-generated research lists cannot be submitted; supply verified source-linked evidence.")
+    review = packet.get("owner_review") if isinstance(packet.get("owner_review"), dict) else {}
+    if review.get("reviewed") is not True:
+        problems.append("Owner review of the research list is required.")
+    evidence = packet.get("research_list_evidence") if isinstance(packet.get("research_list_evidence"), dict) else {}
+    items = evidence.get("items") if isinstance(evidence.get("items"), list) else []
+    problems += validate_research_list_items(items, packet.get("research_list_expected_count"))
+    text = str(draft.get("text") or "")
+    if "[NEEDS SOURCE]" in text.upper() or _rl_has_placeholder(text):
+        problems.append("Draft text still contains placeholder markers.")
+    return problems
+
+
+def _apply_research_list_evidence(packet: dict, body: dict, supplied_by: str, owner_reviewed: bool) -> tuple[dict, list[str]]:
+    items, problems = parse_research_list_evidence(body)
+    expected = packet.get("research_list_expected_count")
+    if expected is None:
+        expected = _research_list_expected_count(packet.get("title") or "", "", " ".join(packet.get("acceptance_checklist") or []))
+        packet["research_list_expected_count"] = expected
+    problems = problems + validate_research_list_items(items, expected)
+    if problems:
+        return packet, problems
+    clean = [{
+        "name": str(i.get("name") or "").strip()[:200],
+        "website": _rl_clean_url(i.get("website")) or "",
+        "source_url": _rl_clean_url(i.get("source_url")) or "",
+        "notes": str(i.get("notes") or "").strip()[:300],
+    } for i in items]
+    text = render_research_list(packet.get("title") or "Research list", clean)
+    if _rl_has_placeholder(text):
+        return packet, ["Rendered research list contains placeholder markers."]
+    packet["internal_draft"] = {
+        "format": "research_list",
+        "text": text,
+        "basis": "Source-linked entries supplied by " + supplied_by + "; nothing was generated automatically.",
+        "qa": [f"{len(clean)} distinct entries, each with a public website or source URL.",
+               "No placeholder markers detected.",
+               "Owner must verify each entry against the acceptance checklist."],
+        "items": clean,
+        "scaffold": False,
+        "ai_generated": False,
+        "supplied_by": supplied_by,
+        "supplied_at": utcnow(),
+    }
+    packet["research_list_evidence"] = {"items": clean, "supplied_by": supplied_by, "supplied_at": utcnow()}
+    packet["draft_source"] = supplied_by
+    packet["deliverable_status"] = "evidence_supplied"
+    packet["owner_approval_required"] = True
+    packet["submission_enabled"] = False
+    if owner_reviewed:
+        packet["owner_review"] = {"reviewed": True, "reviewed_at": utcnow(), "by": "owner"}
+        packet["status"] = "draft_ready_for_owner_review"
+    else:
+        packet["owner_review"] = {"reviewed": False}
+        packet["status"] = "research_list_pending_owner_review"
+    return packet, []
+
+
+def _load_claimed_research_list(bounty_id: str) -> tuple[dict | None, str | None]:
+    conn = _db()
+    _ensure_work_queue_schema(conn)
+    row = conn.execute("SELECT status,work_packet_json FROM bounty_work_queue WHERE bounty_id=?", (bounty_id,)).fetchone()
+    conn.close()
+    if row is None:
+        return None, "not_found"
+    if str(row["status"]).lower() != "claimed":
+        return None, "not_claimed"
+    try:
+        packet = json.loads(row["work_packet_json"] or "null")
+    except (TypeError, ValueError):
+        packet = None
+    if not isinstance(packet, dict) or packet.get("task_type") not in RESEARCH_LIST_TASK_TYPES:
+        return None, "not_research_list"
+    return packet, None
+
+
+def _save_packet(bounty_id: str, packet: dict) -> None:
+    conn = _db()
+    conn.execute("UPDATE bounty_work_queue SET work_packet_json=? WHERE bounty_id=? AND status='claimed'",
+                 (json.dumps(packet, default=str), bounty_id))
+    conn.commit()
+    conn.close()
+
+
+@router.put("/api/bounty/work/{bounty_id}/draft")
+async def api_put_bounty_research_list_draft(bounty_id: str, request: Request):
+    """Owner-only: attach source-linked research-list evidence (and optionally mark it owner-reviewed).
+
+    Body: {"items": [...]} or {"content": "<JSON|CSV|text lines>"}, optional "owner_reviewed": true.
+    With no content and "owner_reviewed": true, marks previously supplied evidence as reviewed.
+    Never submits anything.
+    """
+    require_owner(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "A JSON body is required.")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "A JSON object body is required.")
+    packet, err = _load_claimed_research_list(bounty_id)
+    if err == "not_found":
+        raise HTTPException(404, "No synced assignment exists for this Bounty.")
+    if err == "not_claimed":
+        raise HTTPException(409, "The Bounty must be in claimed status.")
+    if err:
+        raise HTTPException(409, "Owner draft upload is only supported for research_list assignments.")
+    reviewed = body.get("owner_reviewed") is True
+    has_content = any(k in body for k in ("items", "content", "text", "csv"))
+    if has_content:
+        packet, problems = _apply_research_list_evidence(packet, body, "owner", reviewed)
+        if problems:
+            raise HTTPException(422, {"message": "Research list evidence rejected.", "problems": problems[:30]})
+    elif reviewed:
+        evidence = packet.get("research_list_evidence") if isinstance(packet.get("research_list_evidence"), dict) else {}
+        problems = validate_research_list_items(evidence.get("items") or [], packet.get("research_list_expected_count"))
+        draft = packet.get("internal_draft") if isinstance(packet.get("internal_draft"), dict) else {}
+        if draft.get("ai_generated"):
+            problems.append("AI-generated research lists cannot be approved; supply verified evidence.")
+        if problems:
+            raise HTTPException(422, {"message": "Research list cannot be marked reviewed.", "problems": problems[:30]})
+        packet["owner_review"] = {"reviewed": True, "reviewed_at": utcnow(), "by": "owner"}
+        packet["status"] = "draft_ready_for_owner_review"
+    else:
+        raise HTTPException(400, "Send evidence (items/content) and/or owner_reviewed=true.")
+    _save_packet(bounty_id, packet)
+    remaining = _research_list_submission_problems(packet)
+    return {"ok": True, "bounty_id": bounty_id, "status": packet.get("status"),
+            "owner_reviewed": (packet.get("owner_review") or {}).get("reviewed") is True,
+            "submission_blockers": remaining,
+            "authority": "Saved for owner review only; nothing was submitted."}

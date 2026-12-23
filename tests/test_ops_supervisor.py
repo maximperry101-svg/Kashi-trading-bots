@@ -41,11 +41,11 @@ class BountyWorkPacketTests(unittest.TestCase):
             "verification": "- 10 distinct small businesses\n- Each has an official website URL",
         })
         self.assertEqual(packet["status"], "ready_for_research")
-        self.assertEqual(packet["task_type"], "public_name_website_list")
+        self.assertEqual(packet["task_type"], "research_list")  # renamed from public_name_website_list
         self.assertEqual(packet["estimated_minutes"], 20)
         self.assertEqual(len(packet["acceptance_checklist"]), 2)
         self.assertIn("public source URL", packet["evidence_policy"])
-        self.assertEqual(packet["deliverable_status"], "not_created")
+        self.assertEqual(packet["deliverable_status"], "scaffold_only")  # honest scaffold, no generated entries
         self.assertFalse(packet["submission_enabled"])
         self.assertFalse(packet["external_contact_allowed"])
 
