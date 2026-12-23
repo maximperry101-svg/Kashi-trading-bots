@@ -47,6 +47,16 @@ class WatchdogTests(unittest.TestCase):
             market = next(x for x in result["workers"] if x["worker"] == "market_scanner")
             self.assertEqual(market["health"], "paused_by_policy")
 
+    def test_worker_error_details_are_withheld(self):
+        with patch("main.running", {
+            "state": "error", "last_cycle": None, "current_task": "failed",
+            "last_error": "Traceback with private provider response",
+            "local_screen": {},
+        }):
+            result = watchdog.watchdog_snapshot()
+            market = next(x for x in result["workers"] if x["worker"] == "market_scanner")
+            self.assertEqual(market["last_error"], "Worker error; details withheld")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,13 @@ def log(role,event,detail):
   serialized=json.dumps({"truncated":True,"preview":serialized[:15000]})
  c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,serialized)); c.commit(); c.close()
 
+def public_event_detail(raw):
+ detail=json.loads(raw)
+ if isinstance(detail,dict):
+  for key in ("error","exception","traceback","last_error"):
+   if key in detail: detail[key]="Error details withheld"
+ return detail
+
 def set_api_cooldown(minutes=40, reason="rate_limit"):
  until=(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()
  c=db(); c.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('api_rate_limit_until',?)",(until,)); c.commit(); c.close()
@@ -518,7 +525,7 @@ def status():
  c.close()
  challenge_started_at=challenge_row["value"] if challenge_row else None
  latest_director_report=({"created_at":director_row["created_at"],"report_date":director_row["report_date"],"model":director_row["model"],"estimated_cost_usd":director_row["estimated_cost_usd"],"report":json.loads(director_row["report_json"])} if director_row else None)
- latest_director_event=({"time":director_event["ts"],"event":director_event["event"],"detail":json.loads(director_event["detail"])} if director_event else None)
+ latest_director_event=({"time":director_event["ts"],"event":director_event["event"],"detail":public_event_detail(director_event["detail"])} if director_event else None)
  statec=db(); cooldown_row=statec.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); statec.close()
  api_cooldown_until=cooldown_row["value"] if cooldown_row else None
  next_cycle_due=(datetime.fromisoformat(running["last_cycle"])+timedelta(seconds=INTERVAL)).isoformat() if running["last_cycle"] else None
@@ -528,7 +535,9 @@ def status():
    if cooldown_dt>datetime.now(timezone.utc): next_cycle_due=(cooldown_dt+timedelta(seconds=5)).isoformat()
   except Exception: pass
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_estimate_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ status_snapshot=dict(running)
+ if status_snapshot.get("last_error"): status_snapshot["last_error"]="Worker error; details withheld"
+ return {"status":status_snapshot,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_estimate_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":public_event_detail(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>

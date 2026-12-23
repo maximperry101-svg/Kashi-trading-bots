@@ -4,6 +4,8 @@ on:
     branches: [main]
   push:
     branches: [multi-agent-paper-trading]
+permissions:
+  contents: read
 jobs:
   validate:
     runs-on: ubuntu-latest

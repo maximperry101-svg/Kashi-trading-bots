@@ -71,3 +71,10 @@ def test_openai_api_requires_explicit_opt_in(monkeypatch):
     assert main.openai_api_enabled() is True
     monkeypatch.setenv("OPENAI_API_ENABLED", "false")
     assert main.openai_api_enabled() is False
+
+
+def test_public_event_details_hide_exception_text():
+    detail = main.public_event_detail(
+        '{"error":"Traceback with private provider response","status":"failed"}'
+    )
+    assert detail == {"error": "Error details withheld", "status": "failed"}

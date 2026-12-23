@@ -30,6 +30,10 @@ def _age_seconds(value):
         return None
 
 
+def _safe_error(value):
+    return "Worker error; details withheld" if value else None
+
+
 def watchdog_snapshot():
     try:
         import main
@@ -43,7 +47,7 @@ def watchdog_snapshot():
                 "state": "paused" if market.get("state") in ("paused", "disabled", "completed") else market.get("state", "unknown"),
                 "last_activity": market.get("last_cycle"),
                 "detail": market.get("current_task"),
-                "last_error": market.get("last_error"),
+                "last_error": _safe_error(market.get("last_error")),
                 "age_seconds": _age_seconds(market.get("last_cycle")),
                 "task_alive": bool(_tasks.get("market_scanner") and not _tasks["market_scanner"].done()),
             }
@@ -57,7 +61,7 @@ def watchdog_snapshot():
             checks.append({
                 "worker": name, "state": state.get("state", "unknown"),
                 "last_activity": state.get(time_key), "detail": state.get("mode"),
-                "last_error": state.get("error") or state.get("last_error"),
+                "last_error": _safe_error(state.get("error") or state.get("last_error")),
                 "age_seconds": _age_seconds(state.get(time_key)),
                 "task_alive": bool(_tasks.get(name) and not _tasks[name].done()),
             })
@@ -66,7 +70,7 @@ def watchdog_snapshot():
             beat = office.worker_pulses.get(key,{})
             checks.append({"worker":key,"state":beat.get("state","starting"),"last_activity":beat.get("at"),
                            "age_seconds":_age_seconds(beat.get("at")),"detail":beat.get("detail"),
-                           "last_error":beat.get("error"),"task_alive":bool(_tasks.get(key) and not _tasks[key].done())})
+                           "last_error":_safe_error(beat.get("error")),"task_alive":bool(_tasks.get(key) and not _tasks[key].done())})
         thresholds = {
             "bot_studio":150,"job_search":4000,"gemini_review":2000,
             "market_scanner": main.INTERVAL + 900,
@@ -109,7 +113,7 @@ def watchdog_snapshot():
         }
     except Exception as exc:
         return {"state": "watchdog_error", "checked_at": _now(),
-                "error": type(exc).__name__ + ": " + str(exc)[:300],
+                "error": type(exc).__name__,
                 "workers": [], "alerts": [{"severity": "critical", "message": "Watchdog snapshot failed"}]}
 
 
@@ -130,7 +134,7 @@ async def worker_supervisor(worker_factories, poll_seconds=15, backoff_base_seco
                     except asyncio.CancelledError:
                         error = "Child worker cancelled"
                     except Exception as exc:
-                        error = type(exc).__name__ + ": " + str(exc)[:300]
+                        error = type(exc).__name__
                     _restart_counts[name] = _restart_counts.get(name, 0) + 1
                     try:
                         import main

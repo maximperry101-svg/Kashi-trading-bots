@@ -231,3 +231,27 @@ def test_chat_and_task_calls_share_existing_per_role_hourly_limit(owner_client, 
         json={"agent_id": "market-scout", "provider": "openai"},
     )
     assert response.status_code == 429
+
+
+def test_invalid_task_run_does_not_consume_provider_quota(owner_client, monkeypatch):
+    monkeypatch.setattr(office, "PROVIDER_MODE", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test-credential")
+    owner_client.put("/api/office/coordination/execution", json={"enabled": True})
+    task = owner_client.post("/api/office/tasks", json={
+        "title": "Assigned work", "description": "Owned by another role.",
+        "assigned_to": "supervisor",
+    }).json()
+
+    response = owner_client.post(
+        f"/api/office/tasks/{task['task_id']}/run",
+        json={"agent_id": "market-scout", "provider": "openai"},
+    )
+    conn = office._collab_conn()
+    try:
+        reserved = conn.execute(
+            "SELECT COUNT(*) FROM office_ai_requests WHERE agent_id='market-scout'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert response.status_code == 409
+    assert reserved == 0

@@ -160,26 +160,34 @@ def _record_provider_check(provider, connected, error_type=None):
     finally:
         conn.close()
 
-def _reserve_agent_request(agent_id):
+def _reserve_agent_request(agent_id, conn=None):
+    owns_connection = conn is None
     requested_at = time.time()
-    conn = _collab_conn()
+    if owns_connection:
+        conn = _collab_conn()
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if owns_connection:
+            conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM office_ai_requests WHERE requested_at<=?", (requested_at - 3600,))
         count = conn.execute(
             "SELECT COUNT(*) FROM office_ai_requests WHERE agent_id=? AND requested_at>?",
             (agent_id, requested_at - 3600),
         ).fetchone()[0]
         if count >= 8:
-            conn.rollback()
             raise HTTPException(status_code=429, detail="This agent has reached its limit of 8 AI requests per hour. Try again later.")
         conn.execute(
             "INSERT INTO office_ai_requests(agent_id,requested_at) VALUES(?,?)",
             (agent_id, requested_at),
         )
-        conn.commit()
+        if owns_connection:
+            conn.commit()
+    except Exception:
+        if owns_connection:
+            conn.rollback()
+        raise
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
 async def _provider_text(provider, config, prompt, max_output_tokens):
     if provider == "gemini":
@@ -375,7 +383,6 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
         raise HTTPException(status_code=403, detail="This provider is not enabled by AI_PROVIDER.")
     if not config["api_key"]:
         raise HTTPException(status_code=503, detail=f"{payload.provider} credentials are not configured.")
-    _reserve_agent_request(payload.agent_id)
     conn = _collab_conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -385,6 +392,10 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
         if row["status"] == "open":
             if row["assigned_to"] and row["assigned_to"] != payload.agent_id:
                 raise HTTPException(status_code=409, detail="Task is assigned to another agent role.")
+        elif not (row["status"] == "claimed" and row["claimed_by"] == payload.agent_id):
+            raise HTTPException(status_code=409, detail="Task is already claimed, running, or complete.")
+        _reserve_agent_request(payload.agent_id, conn)
+        if row["status"] == "open":
             now = _now()
             conn.execute(
                 """UPDATE office_tasks SET claimed_by=?,status='running',claimed_at=?,
@@ -401,8 +412,6 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
                 "UPDATE office_tasks SET status='running',updated_at=?,last_error=NULL WHERE task_id=?",
                 (_now(), task_id),
             )
-        else:
-            raise HTTPException(status_code=409, detail="Task is already claimed, running, or complete.")
         task = conn.execute("SELECT * FROM office_tasks WHERE task_id=?", (task_id,)).fetchone()
         previous = conn.execute(
             """SELECT title,result FROM office_tasks WHERE status='completed' AND task_id<>?
@@ -429,15 +438,6 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
         answer = await _provider_text(payload.provider, config, prompt, 900)
         if not answer:
             raise ValueError("empty response")
-        _record_provider_check(payload.provider, True)
-        conn = _collab_conn()
-        try:
-            current = conn.execute("SELECT * FROM office_tasks WHERE task_id=?", (task_id,)).fetchone()
-            return _complete_office_task(
-                conn, current, payload.agent_id, answer, payload.provider, config["model"]
-            )
-        finally:
-            conn.close()
     except HTTPException:
         raise
     except Exception as exc:
@@ -467,7 +467,40 @@ async def run_office_task(task_id: str, payload: CoordinationTaskRun, request: R
             conn.commit()
         finally:
             conn.close()
-        raise HTTPException(status_code=502, detail=f"{payload.provider} request failed. The task remains claimed for retry.") from None
+        raise HTTPException(status_code=502, detail=f"{payload.provider} request failed. The task state was preserved; inspect it before retrying.") from None
+
+    try:
+        _record_provider_check(payload.provider, True)
+    except Exception:
+        pass
+    conn = _collab_conn()
+    try:
+        current = conn.execute("SELECT * FROM office_tasks WHERE task_id=?", (task_id,)).fetchone()
+        try:
+            return _complete_office_task(
+                conn, current, payload.agent_id, answer, payload.provider, config["model"]
+            )
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                now = _now()
+                conn.execute(
+                    """UPDATE office_tasks SET status='claimed',last_error=?,updated_at=?
+                       WHERE task_id=? AND status='running' AND claimed_by=?""",
+                    ("Provider returned successfully, but saving the result failed; retry is available.", now, task_id, payload.agent_id),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail="Provider returned successfully, but the task result could not be saved. Inspect the task state before retrying.",
+            ) from None
+    finally:
+        conn.close()
 
 @router.post("/api/office/chat")
 async def office_agent_chat(payload: AgentChatRequest, request: Request):

@@ -6,6 +6,8 @@ on:
   push:
     branches:
       - business-command-center
+permissions:
+  contents: read
 jobs:
   validate:
     runs-on: ubuntu-latest
