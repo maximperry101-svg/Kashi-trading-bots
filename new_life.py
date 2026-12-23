@@ -213,7 +213,7 @@ def _remotive_record(item):
       "employment_type":str(item.get("job_type") or "remote")
     }
 
-async def _source_due(c, source, hours):
+def _source_due(c, source, hours):
     row=c.execute("SELECT last_run,last_result FROM nl_source_runs WHERE source=?",(source,)).fetchone()
     if not row:return True
     try:
