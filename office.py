@@ -686,6 +686,14 @@ async def _gcycle():
     from ops_supervisor import state as sup
     global _g_access
     key = os.getenv("GEMINI_API_KEY","").strip()
+    if len(key)>1 and key[0]==key[-1] and key[0] in ("'",'"'):
+        key = key[1:-1].strip()
+    if key.startswith("GEMINI_API_KEY=") or key.startswith("Gemini_api_key="):
+        key = key.split("=",1)[1].strip()
+    if key.startswith("${{") or key.startswith("sk-") or any(c.isspace() for c in key):
+        _g_access = "check Railway reference" if key.startswith("${{") else "check key format"
+        print("[daycrew-gemini] model="+_g_access,flush=True)
+        return
     if not key:
         _g_access = "missing key"
         return
@@ -694,6 +702,15 @@ async def _gcycle():
         if _g_access!="ready":
             r = await client.get(_GURL)
             _g_access = "ready" if r.status_code==200 and "generateContent" in r.json().get("supportedGenerationMethods",[]) else "check failed "+str(r.status_code)
+            if r.status_code>=400:
+                for label in ("API_KEY_INVALID","API_KEY_SERVICE_BLOCKED","API_KEY_HTTP_REFERRER_BLOCKED","API_KEY_IP_ADDRESS_BLOCKED","SERVICE_DISABLED","API_KEY_EXPIRED","API_KEY_NOT_FOUND","CONSUMER_INVALID","API_KEY_BLOCKED","BILLING_DISABLED","PERMISSION_DENIED","INVALID_ARGUMENT"):
+                    if label in r.text:
+                        _g_access += " "+label
+                        break
+                if "expired" in r.text.lower():
+                    _g_access += " expired"
+                if "leaked" in r.text.lower():
+                    _g_access += " revoked"
             print("[daycrew-gemini] model="+_g_access,flush=True)
             if _g_access!="ready":
                 return
