@@ -6,9 +6,13 @@ from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
-MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
+PROVIDER=os.getenv("AI_PROVIDER","openai").strip().lower()
+if PROVIDER not in {"openai","grok"}:
+ raise ValueError("AI_PROVIDER must be 'openai' or 'grok'")
+MODEL=os.getenv("GROK_MODEL","grok-4.7") if PROVIDER=="grok" else os.getenv("OPENAI_MODEL","gpt-5-mini")
 INTERVAL=int(os.getenv("CYCLE_INTERVAL_SECONDS","900"))
-client=AsyncOpenAI() if os.getenv("OPENAI_API_KEY") else None
+API_KEY=os.getenv("XAI_API_KEY") if PROVIDER=="grok" else os.getenv("OPENAI_API_KEY")
+client=AsyncOpenAI(api_key=API_KEY,base_url="https://api.x.ai/v1") if API_KEY and PROVIDER=="grok" else AsyncOpenAI(api_key=API_KEY) if API_KEY else None
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting agent team","last_error":None}
 
 TEAM={
