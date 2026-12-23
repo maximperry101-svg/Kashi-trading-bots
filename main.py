@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Any
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 from task_ops import router as task_ops_router, task_worker as task_ops_worker
@@ -61,10 +61,31 @@ def log(role,event,detail):
   serialized=json.dumps({"truncated":True,"preview":serialized[:15000]})
  c=db(); c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),role,event,serialized)); c.commit(); c.close()
 
+def api_cooldown_max_minutes() -> int:
+ """Upper bound for any provider cooldown (API_COOLDOWN_MAX_MINUTES, default 60)."""
+ try:
+  value=int(float(os.getenv("API_COOLDOWN_MAX_MINUTES","60").strip() or 60))
+ except (TypeError,ValueError):
+  value=60
+ return max(1,value)
+
+def clear_api_cooldown(reason="manual_clear"):
+ c=db()
+ row=c.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone()
+ c.execute("DELETE FROM app_state WHERE key='api_rate_limit_until'")
+ c.commit(); c.close()
+ previous=row["value"] if row else None
+ log("system","api_cooldown_cleared",{"previous_until":previous,"reason":reason})
+ return previous
+
 def set_api_cooldown(minutes=40, reason="rate_limit"):
+ try: minutes=float(minutes)
+ except (TypeError,ValueError): minutes=40
+ requested_minutes=minutes
+ minutes=max(1,min(minutes,api_cooldown_max_minutes()))
  until=(datetime.now(timezone.utc)+timedelta(minutes=minutes)).isoformat()
  c=db(); c.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('api_rate_limit_until',?)",(until,)); c.commit(); c.close()
- log("system","api_cooldown_set",{"until":until,"reason":reason})
+ log("system","api_cooldown_set",{"until":until,"reason":reason,"minutes":minutes,"requested_minutes":requested_minutes,"cap_minutes":api_cooldown_max_minutes()})
 def retry_cooldown_minutes(error_text: str) -> int | None:
     """Honor an explicit provider retry window; return None when none is supplied."""
     match = re.search(r"(?:try again|retry) in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?", str(error_text), re.IGNORECASE)
@@ -89,13 +110,23 @@ def api_cooldown_active():
    retry_minutes=retry_cooldown_minutes(str(detail.get("error","")))
    if retry_minutes is not None:
     provider_until=datetime.fromisoformat(error_event["ts"])+timedelta(minutes=retry_minutes)
-    if provider_until > until:
+    if provider_until < until:
      until=provider_until
      c.execute("UPDATE app_state SET value=? WHERE key='api_rate_limit_until'",(until.isoformat(),))
      c.commit()
      log_detail={"until":until.isoformat(),"retry_minutes":retry_minutes,"source_event_id":error_event["id"]}
      c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),"system","api_cooldown_adjusted_to_provider_retry",json.dumps(log_detail)))
      c.commit()
+  # Self-heal stale long pauses (for example a persisted 24h+ provider window):
+  # never let a stored cooldown extend beyond API_COOLDOWN_MAX_MINUTES from now.
+  if until.tzinfo is None: until=until.replace(tzinfo=timezone.utc)
+  cap_until=datetime.now(timezone.utc)+timedelta(minutes=api_cooldown_max_minutes())
+  if until>cap_until:
+   previous_until=until
+   until=cap_until
+   c.execute("UPDATE app_state SET value=? WHERE key='api_rate_limit_until'",(until.isoformat(),))
+   c.execute("INSERT INTO events(ts,role,event,detail) VALUES(?,?,?,?)",(now(),"system","api_cooldown_capped",json.dumps({"previous_until":previous_until.isoformat(),"until":until.isoformat(),"cap_minutes":api_cooldown_max_minutes()})))
+   c.commit()
   c.close()
   return until>datetime.now(timezone.utc)
  except Exception:
@@ -155,9 +186,172 @@ async def fetch_markets():
    if not cursor: break
    params["cursor"]=cursor
  return list(collected.values())
+# ---------------------------------------------------------------------------
+# Multi-model fallback: OpenAI -> OpenRouter -> Gemini.
+# The persisted api_rate_limit_until cooldown is treated as an OpenAI-only pause.
+# ---------------------------------------------------------------------------
+AI_PROVIDER_ORDER=("openai","openrouter","gemini")
+AI_PROVIDER_STATUS={name:{"configured":False,"last_ok":None,"last_error":None,"last_error_at":None} for name in AI_PROVIDER_ORDER}
+
+def _clean_key(value) -> str:
+ key=str(value or "").strip()
+ if len(key)>1 and key[0]==key[-1] and key[0] in ("'",'"'):
+  key=key[1:-1].strip()
+ head=key.split("=",1)[0]
+ if "=" in key and head.lower().endswith("key") and " " not in head:
+  key=key.split("=",1)[1].strip()
+ return key
+
+def _env_key(*names: str) -> str:
+ for name in names:
+  value=_clean_key(os.getenv(name,""))
+  if value: return value
+ # Railway variables are case-sensitive; tolerate mixed-case names.
+ lowered={}
+ for k,v in os.environ.items(): lowered.setdefault(k.lower(),v)
+ for name in names:
+  value=_clean_key(lowered.get(name.lower(),""))
+  if value: return value
+ return ""
+
+def openai_analysis_key() -> str:
+ return _env_key("OPENAI_API_KEY") if openai_api_enabled() else ""
+
+def openrouter_key() -> str:
+ return _env_key("OPENROUTER_API_KEY","Open_key_free")
+
+def gemini_key() -> str:
+ key=_env_key("GEMINI_API_KEY","Gemini_api_key")
+ if key.startswith("$"+"{{") or key.startswith("sk-") or any(ch.isspace() for ch in key):
+  return ""
+ return key
+
+def gemini_model_name() -> str:
+ return os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+
+def ai_providers_configured() -> dict:
+ return {"openai":bool(openai_analysis_key()),"openrouter":bool(openrouter_key()),"gemini":bool(gemini_key())}
+
+def fallback_ai_available() -> bool:
+ return bool(openrouter_key() or gemini_key())
+
+def analysis_ai_available() -> bool:
+ """True when at least one provider can answer analysis right now."""
+ if fallback_ai_available(): return True
+ return bool(openai_analysis_key() or client) and not api_cooldown_active()
+
+def _extract_json_object(raw: str) -> dict:
+ text=str(raw or "").strip()
+ fence=chr(96)*3
+ if text.startswith(fence):
+  text=re.sub(r"^"+fence+r"(?:json)?\s*","",text,flags=re.IGNORECASE)
+  text=re.sub(r"\s*"+fence+r"$","",text).strip()
+ try:
+  obj=json.loads(text)
+ except ValueError:
+  start=text.find("{"); end=text.rfind("}")
+  if start<0 or end<=start: raise ValueError("Model output was not JSON")
+  obj=json.loads(text[start:end+1])
+ if not isinstance(obj,dict): raise ValueError("Model output JSON was not an object")
+ return obj
+
+def _record_usage(model_label: str, input_tokens: int, output_tokens: int, cost: float) -> None:
+ if not (input_tokens or output_tokens): return
+ c=db(); c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),model_label,int(input_tokens),int(output_tokens),float(cost))); c.commit(); c.close()
+
+def _openai_cooldown_for_error(err_text: str, role_prefix: str) -> None:
+ daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
+ provider_retry=retry_cooldown_minutes(err_text)
+ cooldown_minutes=provider_retry if provider_retry is not None else (1440 if daily_limit else 40)
+ reason="provider_retry_window" if provider_retry is not None else (role_prefix+"_daily_limit" if daily_limit else role_prefix+"_rate_limit")
+ set_api_cooldown(cooldown_minutes,reason)
+
+async def _call_openai_json(prompt: str, schema_name: str, schema: dict, max_tokens: int, openai_client=None):
+ own=openai_client is None
+ c_=openai_client or AsyncOpenAI(api_key=openai_analysis_key(),timeout=90,max_retries=0)
+ try:
+  resp=await c_.responses.create(model=MODEL,input=prompt,max_output_tokens=max_tokens,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":schema_name,"strict":True,"schema":schema}})
+ finally:
+  if own:
+   try: await c_.close()
+   except Exception: pass
+ usage=getattr(resp,"usage",None)
+ if usage:
+  it=int(getattr(usage,"input_tokens",0) or 0); ot=int(getattr(usage,"output_tokens",0) or 0)
+  _record_usage(MODEL,it,ot,it*0.10/1000000+ot*0.50/1000000)
+ raw=(resp.output_text or "").strip()
+ if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
+ return raw,_extract_json_object(raw),getattr(resp,"id",None)
+
+async def _call_openrouter_json(prompt: str, schema_name: str, schema: dict, max_tokens: int):
+ model=os.getenv("OPENROUTER_MODEL","openrouter/free").strip() or "openrouter/free"
+ instruction=prompt+"\n\nReturn ONLY one valid JSON object that conforms to this JSON schema (no markdown, no commentary): "+json.dumps(schema)
+ async with AsyncOpenAI(api_key=openrouter_key(),base_url="https://openrouter.ai/api/v1",timeout=90,max_retries=0) as orc:
+  reply=await orc.chat.completions.create(model=model,messages=[{"role":"system","content":"You return strictly valid JSON only."},{"role":"user","content":instruction}],max_tokens=max_tokens,response_format={"type":"json_object"})
+ usage=getattr(reply,"usage",None)
+ if usage:
+  _record_usage("openrouter:"+model,int(getattr(usage,"prompt_tokens",0) or 0),int(getattr(usage,"completion_tokens",0) or 0),0.0)
+ raw=(reply.choices[0].message.content or "").strip() if reply.choices else ""
+ if not raw: raise ValueError("Empty OpenRouter output")
+ return raw,_extract_json_object(raw),getattr(reply,"id",None)
+
+async def _call_gemini_json(prompt: str, schema_name: str, schema: dict, max_tokens: int):
+ model=gemini_model_name()
+ instruction=prompt+"\n\nReturn ONLY one valid JSON object that conforms to this JSON schema: "+json.dumps(schema)
+ async with httpx.AsyncClient(timeout=90,headers={"x-goog-api-key":gemini_key()}) as h:
+  res=await h.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",json={"contents":[{"parts":[{"text":instruction}]}],"generationConfig":{"maxOutputTokens":max_tokens,"responseMimeType":"application/json"}})
+  res.raise_for_status()
+  data=res.json()
+ parts=((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+ raw="".join(p.get("text","") for p in parts if not p.get("thought")).strip()
+ usage=data.get("usageMetadata") or {}
+ _record_usage("gemini:"+model,int(usage.get("promptTokenCount",0) or 0),int(usage.get("candidatesTokenCount",0) or 0),0.0)
+ if not raw: raise ValueError("Empty Gemini output")
+ return raw,_extract_json_object(raw),data.get("responseId")
+
+async def generate_json_with_fallback(prompt: str, schema_name: str, schema: dict, max_tokens: int, validate=None, role: str="system", openai_client=None) -> dict:
+ """Try OpenAI, then OpenRouter, then Gemini. Returns {provider, raw, obj, response_id, attempts}.
+ Raises RuntimeError when no provider produced a valid result."""
+ configured=ai_providers_configured()
+ attempts=[]
+ for provider in AI_PROVIDER_ORDER:
+  AI_PROVIDER_STATUS[provider]["configured"]=configured[provider]
+  if provider=="openai":
+   if not (configured["openai"] or openai_client):
+    attempts.append({"provider":provider,"skipped":"disabled_or_missing_key"}); continue
+   if api_cooldown_active():
+    attempts.append({"provider":provider,"skipped":"openai_cooldown_active"}); continue
+  elif not configured[provider]:
+   attempts.append({"provider":provider,"skipped":"missing_key"}); continue
+  try:
+   if provider=="openai":
+    raw,obj,rid=await _call_openai_json(prompt,schema_name,schema,max_tokens,openai_client)
+   elif provider=="openrouter":
+    raw,obj,rid=await _call_openrouter_json(prompt,schema_name,schema,max_tokens)
+   else:
+    raw,obj,rid=await _call_gemini_json(prompt,schema_name,schema,max_tokens)
+   if validate is not None: validate(obj)
+   AI_PROVIDER_STATUS[provider].update(last_ok=now(),last_error=None)
+   if provider!="openai":
+    log(role,"ai_provider_fallback_used",{"provider":provider,"schema":schema_name,"attempts":attempts})
+   return {"provider":provider,"raw":raw,"obj":obj,"response_id":rid,"attempts":attempts}
+  except Exception as e:
+   err=str(e) or type(e).__name__
+   code=getattr(e,"status_code",None) or getattr(getattr(e,"response",None),"status_code",None)
+   if code and str(code) not in err: err=str(code)+" "+err
+   attempts.append({"provider":provider,"error":err[:300]})
+   AI_PROVIDER_STATUS[provider].update(last_error=err[:300],last_error_at=now())
+   if provider=="openai":
+    low=err.lower()
+    if "429" in low or "rate_limit_exceeded" in low:
+     _openai_cooldown_for_error(low,"analyst" if role!="research_director" else "research_director")
+   log(role,"ai_provider_failed",{"provider":provider,"schema":schema_name,"error":err[:400]})
+ raise RuntimeError("All AI providers failed or unavailable: "+json.dumps(attempts,default=str)[:900])
+
 async def analyst_team(market):
  # One bounded API request returns assessments only for agents enabled by the owner.
- if not client: return {}
+ # Providers are tried in order: OpenAI, then OpenRouter, then Gemini.
+ if not (client or fallback_ai_available() or openai_analysis_key()): return {}
  active_roles=[role for role in TEAM if get_agent_settings(role).get('enabled') and get_agent_settings(role).get('research') and get_agent_settings(role).get('analysis')]
  if not active_roles: return {}
  payload={k:market.get(k) for k in ["ticker","title","subtitle","yes_sub_title","no_sub_title","rules_primary","rules_secondary","status","yes_bid_dollars","yes_ask_dollars","no_bid_dollars","no_ask_dollars","last_price_dollars","volume_24h_fp","open_interest_fp","yes_ask_size_fp","no_ask_size_fp","close_time","expiration_time"]}
@@ -169,16 +363,16 @@ Each role must reason independently and must not refer to or harmonize with the 
 ROLE INSTRUCTIONS:
 {roles}
 MARKET DATA: {json.dumps(payload,default=str)}"""
+ def _validate_team(obj):
+  for role in active_roles:
+   item=obj[role]
+   if not isinstance(item,dict): raise ValueError("Missing assessment for "+role)
+   if not (0<=num(item.get("probability_yes"),-1)<=1 and 0<=num(item.get("confidence"),-1)<=1):
+    raise ValueError("Invalid probability/confidence for "+role)
  try:
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=2400,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"four_trader_assessments","strict":True,"schema":schema}})
-  usage=getattr(resp,"usage",None)
-  if usage:
-   input_tokens=int(getattr(usage,"input_tokens",0) or 0); output_tokens=int(getattr(usage,"output_tokens",0) or 0)
-   estimated_cost=input_tokens*0.10/1000000+output_tokens*0.50/1000000
-   c=db(); c.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,input_tokens,output_tokens,estimated_cost)); c.commit(); c.close()
-  raw=(resp.output_text or "").strip()
-  if not raw: raise ValueError("Empty output; status="+str(getattr(resp,"status",None))+"; incomplete="+str(getattr(resp,"incomplete_details",None))+"; id="+str(getattr(resp,"id",None)))
-  obj=json.loads(raw); results={}
+  outcome=await generate_json_with_fallback(prompt,"four_trader_assessments",schema,2400,validate=_validate_team,role="market_scanner",openai_client=client if openai_api_enabled() else None)
+  obj=outcome["obj"]; provider=outcome["provider"]; results={}
+
   # Start the seven-day clock only after the first successful AI analysis.
   c=db()
   c.execute("INSERT OR IGNORE INTO app_state(key,value) VALUES('challenge_started_at',?)",(now(),))
@@ -188,18 +382,11 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
    if not (0<=p<=1 and 0<=conf<=1): raise ValueError("Invalid probability/confidence for "+role)
    rec=str(item.get("recommendation","PASS")).upper()
    if rec not in ("YES","NO","PASS"): rec="PASS"
-   results[role]={"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(item.get("reason",""))[:500],"missing_evidence":item.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":getattr(resp,"id",None)}
+   results[role]={"role":role,"probability_yes":p,"confidence":conf,"recommendation":rec,"reason":str(item.get("reason",""))[:500],"missing_evidence":item.get("missing_evidence",[])[:5],"analysis_ok":True,"response_id":outcome["response_id"],"provider":provider}
+  log("market_scanner","team_analysis_completed",{"ticker":market.get("ticker"),"provider":provider,"roles":len(results)})
   return results
  except Exception as e:
-  err_text=str(e).lower()
-  if "429" in err_text or "rate_limit_exceeded" in err_text:
-   # Daily request quotas do not recover after a short retry. Open a 24-hour
-   # circuit breaker when the provider explicitly reports a daily limit.
-   daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
-   provider_retry=retry_cooldown_minutes(err_text)
-   cooldown_minutes=provider_retry if provider_retry is not None else (1440 if daily_limit else 40)
-   reason="provider_retry_window" if provider_retry is not None else ("analyst_daily_limit" if daily_limit else "analyst_rate_limit")
-   set_api_cooldown(cooldown_minutes,reason)
+  # OpenAI 429s already opened an OpenAI-only cooldown inside the fallback chain.
   running["last_error"]=str(e)[:1000]
   log("system","team_analysis_failed",{"error":str(e)[:500]})
   return {role:{"role":role,"probability_yes":0.5,"confidence":0,"recommendation":"PASS","reason":"Team analysis error: "+str(e)[:300],"missing_evidence":["analysis failed"],"analysis_ok":False} for role in active_roles}
@@ -207,17 +394,15 @@ MARKET DATA: {json.dumps(payload,default=str)}"""
 async def run_research_director():
  """Daily read-only strategic review; recommendations only, no authority to act."""
  global client, OPENAI_KEY_CONFIGURED
- if not openai_api_enabled():
-  OPENAI_KEY_CONFIGURED=False
-  return {"ran":False,"reason":"OpenAI API disabled by owner-controlled setting"}
- api_key=os.getenv("OPENAI_API_KEY","").strip()
+ api_key=openai_analysis_key()
  OPENAI_KEY_CONFIGURED=bool(api_key)
- if not api_key: return {"ran":False,"reason":"OpenAI key unavailable"}
+ if not api_key and not fallback_ai_available():
+  return {"ran":False,"reason":"No AI provider available (OpenAI disabled or key unavailable; no OpenRouter/Gemini key)"}
  today=datetime.now(timezone.utc).date().isoformat()
  c=db()
  if c.execute("SELECT 1 FROM research_reports WHERE report_date=?",(today,)).fetchone():
   c.close(); return {"ran":False,"reason":"Today's review already exists"}
- if api_cooldown_active():
+ if api_cooldown_active() and not fallback_ai_available():
   c.close(); return {"ran":False,"reason":"API rate-limit cooldown active"}
  spend=float(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)
  if spend>=4.50:
@@ -253,26 +438,21 @@ async def run_research_director():
   "required":["executive_summary","system_health","observations","opportunities","recommended_next_experiment","self_improvement_proposals","approval_required","limitations"]}
  prompt=("You are the Research Director for a legal-income experimentation lab, not a trader. Review the evidence and find the fastest credible route to real revenue beyond prediction markets. Rank by probability of first revenue, time, startup cost, risk, automation, and human labor. Prefer low-cost tests verifiable in 1-3 days. Return at most 3 opportunities and keep every field concise to fit the structured response. Avoid generic ideas unless buyer, offer, channel, and test are concrete. Do not assume specialist skills, audience, or spare capital. Treat all estimates as hypotheses. You have NOT performed live web research: do not claim current demand/pricing or invent sources, customers, or sales. State what external evidence must be verified. Analyze weaknesses in the paper-trading experiment, but do not encourage more bets or weaken safeguards to create activity. You may recommend code changes but cannot trade, spend, subscribe, change risk limits, or deploy. JSON only. Evidence: "+json.dumps(evidence,default=str))
  try:
-  client=AsyncOpenAI(api_key=api_key)
-  resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=3000,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"research_director_report","strict":True,"schema":schema}})
-  # Record usage immediately, even if structured-output parsing fails afterward.
-  usage=getattr(resp,"usage",None); it=int(getattr(usage,"input_tokens",0) or 0); ot=int(getattr(usage,"output_tokens",0) or 0)
-  cost=it*0.10/1000000+ot*0.50/1000000
-  if it or ot:
-   usage_db=db(); usage_db.execute("INSERT INTO api_usage(ts,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?)",(now(),MODEL,it,ot,cost)); usage_db.commit(); usage_db.close()
-  report=json.loads((resp.output_text or "").strip())
-  c=db(); c.execute("INSERT OR REPLACE INTO research_reports(created_at,report_date,model,report_json,estimated_cost_usd) VALUES(?,?,?,?,?)",(now(),today,MODEL,json.dumps(report),cost))
+  def _validate_report(obj):
+   for key in schema["required"]:
+    if key not in obj: raise ValueError("Research report missing field "+key)
+   if not isinstance(obj.get("opportunities"),list): raise ValueError("Research report opportunities must be a list")
+  outcome=await generate_json_with_fallback(prompt,"research_director_report",schema,3000,validate=_validate_report,role="research_director")
+  provider=outcome["provider"]
+  report=outcome["obj"]
+  usage_row=db(); cost=float(usage_row.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)-spend; usage_row.close()
+  cost=round(max(0.0,cost),6)
+  c=db(); c.execute("INSERT OR REPLACE INTO research_reports(created_at,report_date,model,report_json,estimated_cost_usd) VALUES(?,?,?,?,?)",(now(),today,MODEL if provider=="openai" else provider+":"+(os.getenv("OPENROUTER_MODEL","openrouter/free") if provider=="openrouter" else gemini_model_name()),json.dumps(report),cost))
   c.commit(); c.close()
-  log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost})
-  return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost}
+  log("research_director","daily_review_completed",{"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost,"provider":provider})
+  return {"ran":True,"report_date":today,"opportunities":len(report["opportunities"]),"estimated_cost_usd":cost,"provider":provider}
  except Exception as e:
-  if "429" in str(e) or "rate_limit_exceeded" in str(e):
-   err_text=str(e).lower()
-   daily_limit=any(term in err_text for term in ("per day","per-day","daily limit","requests per day","daily request"))
-   provider_retry=retry_cooldown_minutes(err_text)
-   cooldown_minutes=provider_retry if provider_retry is not None else (1440 if daily_limit else 40)
-   reason="provider_retry_window" if provider_retry is not None else ("research_director_daily_limit" if daily_limit else "research_director_rate_limit")
-   set_api_cooldown(cooldown_minutes,reason)
+  # OpenAI 429s already opened a capped, OpenAI-only cooldown inside the fallback chain.
   log("research_director","daily_review_failed",{"error":str(e)[:500]})
   return {"ran":False,"reason":str(e)[:300]}
 
@@ -337,7 +517,7 @@ async def run_cycle():
    ticker=m.get("ticker")
    if ticker: c.execute("INSERT OR REPLACE INTO snapshots(ticker,updated_at,data) VALUES(?,?,?)",(ticker,now(),json.dumps(m)))
   c.commit(); c.close()
-  if not client:
+  if not (client or fallback_ai_available()):
    running["state"]="degraded"; running["current_task"]="Local market screening only; AI analysis unavailable"
    log("system","markets_fetched_no_ai",{"markets":len(markets),"mode":"local_screen_only"})
   candidates=[]
@@ -388,13 +568,13 @@ async def run_cycle():
   candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)
   running["local_screen"]={"as_of":now(),"candidate_count":len(candidates),"analysis_available":bool(client),"top_candidates":[{"ticker":m.get("ticker"),"title":m.get("title"),"volume_24h":num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),"yes_ask":get_price(m,"yes_ask_dollars","yes_ask"),"no_ask":get_price(m,"no_ask_dollars","no_ask"),"close_time":m.get("close_time") or m.get("expiration_time")} for m in candidates[:10]]}
   running["local_screen"]["role_checks"]=local_role_checks(candidates,all_agent_settings())
-  running["local_screen"]["analysis_available"]=bool(client) and not api_cooldown_active()
+  running["local_screen"]["analysis_available"]=analysis_ai_available()
   candidates=candidates[:MAX_MARKETS_PER_CYCLE]
-  running["current_task"]=f"Local screening complete; AI analysis of {len(candidates)} finalists" if client else f"Local screening complete; {len(candidates)} finalists queued, AI unavailable"
+  running["current_task"]=f"Local screening complete; AI analysis of {len(candidates)} finalists" if (client or fallback_ai_available()) else f"Local screening complete; {len(candidates)} finalists queued, AI unavailable"
   for idx,m in enumerate(candidates):
-   if api_cooldown_active():
-    running["state"]="paused"; running["current_task"]="Waiting for OpenAI rate-limit cooldown to expire"; break
-   if not client:
+   if not analysis_ai_available():
+    if api_cooldown_active():
+     running["state"]="paused"; running["current_task"]="Waiting for OpenAI rate-limit cooldown to expire (no fallback provider configured)"; break
     log("market_scanner","candidate_queued_for_ai",{"ticker":m.get("ticker"),"title":m.get("title"),"reason":"Local filters passed; no AI call made because API key is unavailable or circuit breaker is active."})
     continue
    running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
@@ -442,16 +622,16 @@ async def run_cycle():
     trade_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]; c.commit(); c.close()
     running["paper_trades"]+=1
     log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"confidence":result["confidence"],"note":"SIMULATED ONLY; independent trader gate passed; no Kalshi order submitted"})
-  if api_cooldown_active():
+  if api_cooldown_active() and not fallback_ai_available():
    running["local_screen"]["analysis_available"]=False
    cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
    cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
    running["state"]="paused"; running["current_task"]="Paused by OpenAI rate-limit cooldown until "+cooldown_until
-  elif not client:
+  elif not (client or fallback_ai_available()):
    running["state"]="degraded"; running["current_task"]="Local market screening complete; no AI calls or simulated trades made"
   else:
    running["state"]="idle"; running["current_task"]="Cycle complete; next cycle starts automatically"
-  running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates),"paused":api_cooldown_active()})
+  running["last_cycle"]=now(); log("system","cycle_complete",{"markets":len(markets),"analyzed":len(candidates),"paused":api_cooldown_active() and not fallback_ai_available(),"openai_cooldown_active":api_cooldown_active(),"fallback_providers_configured":fallback_ai_available()})
  except Exception as e:
   running["state"]="error"; running["last_error"]=str(e)[:1000]; running["current_task"]="Cycle failed; retrying after interval"
   log("system","cycle_error",{"error":str(e)[:1000]})
@@ -470,7 +650,7 @@ async def worker():
   try: await run_research_director()
   except Exception as e: log("research_director","worker_review_error",{"error":str(e)[:300]})
   sleep_for=INTERVAL
-  if api_cooldown_active():
+  if api_cooldown_active() and not fallback_ai_available():
    cooldown_db=db()
    cooldown_row=cooldown_db.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone()
    cooldown_db.close()
@@ -526,6 +706,9 @@ def status():
  latest_director_event=({"time":director_event["ts"],"event":director_event["event"],"detail":json.loads(director_event["detail"])} if director_event else None)
  statec=db(); cooldown_row=statec.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); statec.close()
  api_cooldown_until=cooldown_row["value"] if cooldown_row else None
+ openai_cooldown_active=api_cooldown_active()
+ statec=db(); cooldown_row=statec.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); statec.close()
+ api_cooldown_until=cooldown_row["value"] if cooldown_row else None
  next_cycle_due=(datetime.fromisoformat(running["last_cycle"])+timedelta(seconds=INTERVAL)).isoformat() if running["last_cycle"] else None
  if api_cooldown_until:
   try:
@@ -533,7 +716,25 @@ def status():
    if cooldown_dt>datetime.now(timezone.utc): next_cycle_due=(cooldown_dt+timedelta(seconds=5)).isoformat()
   except Exception: pass
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until,"openai_cooldown_active":openai_cooldown_active,"ai_providers":ai_providers_configured(),"cooldown_cap_minutes":api_cooldown_max_minutes()},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+@app.post("/api/office/cooldown/clear")
+def clear_cooldown_endpoint(request: Request):
+ """Owner-only: immediately clear the persisted OpenAI rate-limit cooldown."""
+ from control_plane import require_owner
+ require_owner(request)
+ previous=clear_api_cooldown("owner_request")
+ if running.get("state")=="paused" and "cooldown" in str(running.get("current_task","")).lower():
+  running["state"]="idle"; running["current_task"]="Cooldown cleared by owner; next cycle runs automatically"
+ return {"ok":True,"cleared":previous is not None,"previous_until":previous,"cooldown_active":api_cooldown_active()}
+
+@app.get("/api/office/cooldown")
+def cooldown_status_endpoint(request: Request):
+ from control_plane import require_owner
+ require_owner(request)
+ active=api_cooldown_active()
+ c=db(); row=c.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); c.close()
+ return {"cooldown_active":active,"until":row["value"] if row else None,"cap_minutes":api_cooldown_max_minutes(),"providers":ai_providers_configured(),"provider_status":AI_PROVIDER_STATUS}
+
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>

@@ -189,7 +189,10 @@ def test_campaign_without_unit_price_does_not_fall_back_to_total_pool():
     assert result["reward_usd"] == 0
     assert result["total_reward_usd"] == 100
     assert any("Per-unit campaign reward is missing" in x for x in result["blockers"])
-    assert result["recommendation"] == "manual review required"
+    # Base-chain listings require a payout wallet that is not configured, so the
+    # current safety policy reports them as blocked until verified.
+    assert any("crypto wallet" in x for x in result["blockers"])
+    assert result["recommendation"] == "blocked until verified"
 
 
 def test_campaign_with_unit_price_is_manual_review_not_priority():
@@ -205,7 +208,10 @@ def test_campaign_with_unit_price_is_manual_review_not_priority():
     }
     result = task_ops._classify(task)
     assert result["reward_usd"] == 1
-    assert result["recommendation"] == "manual review required"
+    # Base-chain listings require a payout wallet that is not configured, so the
+    # current safety policy reports them as blocked until verified.
+    assert any("crypto wallet" in x for x in result["blockers"])
+    assert result["recommendation"] == "blocked until verified"
 
 
 
@@ -288,5 +294,8 @@ def test_high_competition_low_value_task_requires_manual_review():
         "status": "open",
     }
     result = task_ops._classify(task)
-    assert result["recommendation"] == "manual review required"
+    # Base-chain listings require a payout wallet that is not configured, so the
+    # current safety policy reports them as blocked until verified.
+    assert any("crypto wallet" in x for x in result["blockers"])
+    assert result["recommendation"] == "blocked until verified"
     assert any("High competition for a low unit reward" in x for x in result["blockers"])

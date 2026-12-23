@@ -1056,6 +1056,12 @@ async def _sync_accepted_work(client: httpx.AsyncClient, key: str) -> dict:
     seen = utcnow()
     for bounty in collected.values():
         packet = _build_work_packet(bounty)
+        if packet is not None:
+            existing = conn.execute(
+                "SELECT work_packet_json FROM bounty_work_queue WHERE bounty_id=?", (str(bounty.get("_id")),)
+            ).fetchone()
+            if existing:
+                packet = _preserve_existing_draft(existing["work_packet_json"], packet)
         packet_json = json.dumps(packet, default=str) if packet else None
         conn.execute(
             """INSERT INTO bounty_work_queue
@@ -1168,8 +1174,13 @@ def _build_approved_submission_payload(bounty_id: str, packet: dict) -> dict | N
     """Return a text-only submission for supported drafts; never auto-submit or invent files."""
     if not isinstance(packet, dict) or packet.get("status") != "draft_ready_for_owner_review":
         return None
-    if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft", "premium_pen_sales_package"):
+    draft_meta = packet.get("internal_draft") if isinstance(packet.get("internal_draft"), dict) else {}
+    ai_text_draft = bool(draft_meta.get("ai_generated")) and packet.get("task_type") not in ("public_name_website_list",)
+    if packet.get("task_type") not in ("profile_sample_audit", "single_email_draft", "premium_pen_sales_package") and not ai_text_draft:
         # Research lists and media tasks remain blocked until source collection or media QA exists.
+        return None
+    if ai_text_draft and any(marker in str(draft_meta.get("text") or "").upper() for marker in ("[NEEDS SOURCE]",)):
+        # Unverified AI drafts cannot be submitted even with approval.
         return None
     draft = packet.get("internal_draft")
     text = draft.get("text") if isinstance(draft, dict) else None
@@ -1255,6 +1266,10 @@ async def bounty_worker():
         settings = get_agent_settings('bounty-bidder')
         if settings.get('enabled') and settings.get('research'):
             await scan_bounties()
+            try:
+                await generate_ai_drafts_for_claimed_work()
+            except Exception as exc:
+                collab_state["last_ai_error"] = str(exc)[:300]
             await asyncio.sleep(POLL_SECONDS)
         else:
             state.update({'state': 'paused', 'error': None, 'mode': 'paused by owner controls'})
@@ -1583,3 +1598,387 @@ async function refresh(){
 document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
 refresh();setInterval(refresh,15000);
 </script></body></html>"""
+
+
+# ---------------------------------------------------------------------------
+# AI deliverable drafting + internal collaboration intake (owner review only).
+# Drafts are never submitted automatically; submission still requires the
+# authenticated owner approval flow in api_submit_bounty_work.
+# ---------------------------------------------------------------------------
+import hmac
+from control_plane import _valid_token as _owner_token_valid
+
+AI_DRAFT_TASK_TYPE = "ai_deliverable_draft"
+COLLAB_KINDS = ("proposal", "delivery_plan", "deliverable_draft")
+_ai_draft_attempts: dict[str, dict] = {}
+collab_state: dict[str, Any] = {"drafts_received": 0, "last_received_at": None, "ai_drafts_created": 0, "last_ai_draft_at": None, "last_ai_error": None}
+
+
+def _env_lookup(*names: str) -> str:
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    lowered = {k.lower(): v for k, v in os.environ.items()}
+    for name in names:
+        value = str(lowered.get(name.lower(), "") or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _bounty_openai_enabled() -> bool:
+    return os.getenv("OPENAI_API_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def bounty_ai_providers() -> dict:
+    return {
+        "openrouter": bool(_env_lookup("OPENROUTER_API_KEY", "Open_key_free")),
+        "gemini": bool(_env_lookup("GEMINI_API_KEY", "Gemini_api_key")),
+        "openai": bool(_env_lookup("OPENAI_API_KEY")) and _bounty_openai_enabled(),
+    }
+
+
+def _strip_json_fence(text: str) -> str:
+    text = str(text or "").strip()
+    fence = chr(96) * 3
+    if text.startswith(fence):
+        text = text[len(fence):]
+        if text[:4].lower() == "json":
+            text = text[4:]
+        if text.rstrip().endswith(fence):
+            text = text.rstrip()[: -len(fence)]
+    return text.strip()
+
+
+def _parse_ai_draft(raw: str) -> dict:
+    text = _strip_json_fence(raw)
+    try:
+        obj = json.loads(text)
+    except (TypeError, ValueError):
+        start, end = text.find("{"), text.rfind("}")
+        obj = None
+        if start >= 0 and end > start:
+            try:
+                obj = json.loads(text[start:end + 1])
+            except ValueError:
+                obj = None
+        if obj is None:
+            # Accept a plain-text deliverable if the model ignored JSON.
+            if len(text) >= 200 and not text.startswith("{"):
+                obj = {"deliverable_text": text, "qa_checklist": ["Owner must verify the draft against the acceptance criteria."]}
+            else:
+                raise ValueError("AI draft output was not valid JSON")
+    if not isinstance(obj, dict):
+        raise ValueError("AI draft output was not a JSON object")
+    body = obj.get("deliverable_text") or obj.get("text") or obj.get("draft")
+    if not isinstance(body, str) or len(body.strip()) < 100:
+        raise ValueError("AI draft was empty or too short")
+    qa = obj.get("qa_checklist") or obj.get("qa") or []
+    if isinstance(qa, str):
+        qa = [qa]
+    qa = [str(x)[:300] for x in qa if str(x).strip()][:12] if isinstance(qa, list) else []
+    if not qa:
+        qa = ["Owner must verify the draft against the acceptance criteria."]
+    limitations = obj.get("limitations") or []
+    if isinstance(limitations, str):
+        limitations = [limitations]
+    limitations = [str(x)[:300] for x in limitations if str(x).strip()][:10] if isinstance(limitations, list) else []
+    return {"text": body.strip()[:40000], "qa": qa, "limitations": limitations}
+
+
+async def _draft_text_with_fallback(prompt: str, order=("openrouter", "gemini", "openai")) -> tuple[str, str, list]:
+    """Return (provider, raw_text, attempts). Raises RuntimeError if every provider fails."""
+    from openai import AsyncOpenAI
+    providers = bounty_ai_providers()
+    attempts: list = []
+    for provider in order:
+        if not providers.get(provider):
+            attempts.append({"provider": provider, "skipped": "missing_key_or_disabled"})
+            continue
+        try:
+            if provider == "openrouter":
+                model = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
+                async with AsyncOpenAI(api_key=_env_lookup("OPENROUTER_API_KEY", "Open_key_free"), base_url="https://openrouter.ai/api/v1", timeout=90, max_retries=0) as c:
+                    reply = await c.chat.completions.create(model=model, messages=[{"role": "user", "content": prompt}], max_tokens=3500)
+                raw = (reply.choices[0].message.content or "") if reply.choices else ""
+            elif provider == "gemini":
+                model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+                async with httpx.AsyncClient(timeout=90, headers={"x-goog-api-key": _env_lookup("GEMINI_API_KEY", "Gemini_api_key")}) as h:
+                    res = await h.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
+                                       json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 3500}})
+                    res.raise_for_status()
+                    parts = ((res.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+                raw = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            else:
+                model = os.getenv("OPENAI_MODEL", "gpt-5-mini")
+                async with AsyncOpenAI(api_key=_env_lookup("OPENAI_API_KEY"), timeout=90, max_retries=0) as c:
+                    resp = await c.responses.create(model=model, input=prompt, max_output_tokens=3500)
+                raw = resp.output_text or ""
+            if not str(raw).strip():
+                raise ValueError("empty response")
+            return provider, str(raw), attempts
+        except Exception as exc:
+            attempts.append({"provider": provider, "error": (str(exc) or type(exc).__name__)[:200]})
+    raise RuntimeError("No AI provider produced a draft: " + json.dumps(attempts)[:600])
+
+
+def _draft_prompt(title: str, description: str, verification: str, task_type: str) -> str:
+    return (
+        "You are preparing an INTERNAL DRAFT deliverable for a freelance Bounty assignment. The draft will be "
+        "reviewed by the human owner before anything is submitted. Rules: follow the buyer brief and every "
+        "acceptance/verification criterion; do not contact anyone; do not invent facts, sources, URLs, statistics, "
+        "testimonials, credentials, or completed actions. If the task needs external research you cannot verify, "
+        "produce the deliverable structure and clearly mark each unverified item as [NEEDS SOURCE] instead of guessing. "
+        "Do not include placeholders like [Your Name] unless the brief requires them.\n"
+        "Return ONLY a JSON object with keys: deliverable_text (string, the complete draft), qa_checklist (array of "
+        "strings mapping the draft to each acceptance criterion), limitations (array of strings).\n\n"
+        f"TASK TYPE: {task_type}\nTITLE: {title}\n\nDESCRIPTION:\n{description}\n\nVERIFICATION / ACCEPTANCE CRITERIA:\n{verification or '(none provided)'}"
+    )
+
+
+def _ensure_collab_schema(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS bounty_collab_drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bounty_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        source TEXT,
+        title TEXT,
+        content TEXT NOT NULL,
+        provider TEXT,
+        status TEXT NOT NULL DEFAULT 'pending_owner_review',
+        created_at TEXT NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bounty_collab_bounty ON bounty_collab_drafts(bounty_id, kind)")
+    conn.commit()
+
+
+def _collab_drafts_for(conn, bounty_ids: list[str]) -> dict:
+    if not bounty_ids:
+        return {}
+    _ensure_collab_schema(conn)
+    marks = ",".join("?" for _ in bounty_ids)
+    rows = conn.execute(
+        f"SELECT id,bounty_id,kind,source,title,content,provider,status,created_at FROM bounty_collab_drafts WHERE bounty_id IN ({marks}) ORDER BY id DESC",
+        tuple(bounty_ids),
+    ).fetchall()
+    grouped: dict = {}
+    for row in rows:
+        grouped.setdefault(row["bounty_id"], []).append(dict(row))
+    return grouped
+
+
+def collaboration_authorized(request: Request) -> None:
+    """Allow a shared collaboration secret, or the owner password / owner session token."""
+    shared = os.getenv("COLLABORATION_SECRET", "").strip()
+    owner = os.getenv("OWNER_CONTROL_PASSWORD", "").strip()
+    supplied = []
+    for header in ("x-collaboration-token", "x-owner-password"):
+        value = request.headers.get(header, "").strip()
+        if value:
+            supplied.append(value)
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if bearer:
+        supplied.append(bearer)
+    if not shared and not owner:
+        raise HTTPException(503, "Collaboration intake is not configured. Set COLLABORATION_SECRET or OWNER_CONTROL_PASSWORD.")
+    for value in supplied:
+        if shared and hmac.compare_digest(value, shared):
+            return
+        if owner and hmac.compare_digest(value, owner):
+            return
+    if owner and bearer and _owner_token_valid(bearer, owner):
+        return
+    raise HTTPException(401, "Collaboration token required.")
+
+
+async def generate_ai_drafts_for_claimed_work(limit: int = 3) -> dict:
+    """Draft deliverables with AI for claimed assignments that have no template draft."""
+    if os.getenv("BOUNTY_AI_DRAFTS_ENABLED", "true").strip().lower() not in ("1", "true", "yes", "on"):
+        return {"enabled": False, "drafted": 0}
+    if not any(bounty_ai_providers().values()):
+        return {"enabled": True, "drafted": 0, "reason": "no AI provider configured"}
+    retry_seconds = max(1800, int(os.getenv("BOUNTY_AI_DRAFT_RETRY_SECONDS", "21600")))
+    max_attempts = max(1, int(os.getenv("BOUNTY_AI_DRAFT_MAX_ATTEMPTS", "3")))
+    conn = _db()
+    _ensure_work_queue_schema(conn)
+    rows = conn.execute(
+        "SELECT bounty_id,title,description,verification,work_packet_json FROM bounty_work_queue WHERE status='claimed' ORDER BY COALESCE(payout_cents,0) DESC"
+    ).fetchall()
+    conn.close()
+    drafted = 0
+    now_ts = datetime.now(timezone.utc).timestamp()
+    for row in rows:
+        if drafted >= limit:
+            break
+        try:
+            packet = json.loads(row["work_packet_json"] or "null")
+        except (TypeError, ValueError):
+            packet = None
+        if not isinstance(packet, dict):
+            continue
+        # Any claimed assignment without a template draft is eligible, including
+        # tasks that need manual scope review; the owner still approves everything.
+        if packet.get("internal_draft"):
+            continue
+        if packet.get("owner_rejected_ai_draft"):
+            continue
+        attempt = _ai_draft_attempts.get(row["bounty_id"], {"count": 0, "last": 0.0})
+        if attempt["count"] >= max_attempts or now_ts - attempt["last"] < (retry_seconds if attempt["count"] else 0):
+            continue
+        attempt = {"count": attempt["count"] + 1, "last": now_ts}
+        _ai_draft_attempts[row["bounty_id"]] = attempt
+        verification = row["verification"] or ""
+        try:
+            provider, raw, attempts = await _draft_text_with_fallback(
+                _draft_prompt(row["title"] or "", row["description"] or "", verification, str(packet.get("task_type") or "")))
+            parsed = _parse_ai_draft(raw)
+        except Exception as exc:
+            collab_state["last_ai_error"] = str(exc)[:300]
+            continue
+        packet["internal_draft"] = {
+            "format": "plain_text_document",
+            "text": parsed["text"],
+            "basis": "AI-generated draft from the buyer brief and acceptance criteria; unverified items must be checked by the owner.",
+            "qa": parsed["qa"],
+            "limitations": parsed["limitations"],
+            "generated_by": provider,
+            "ai_generated": True,
+            "generated_at": utcnow(),
+        }
+        packet["status"] = "draft_ready_for_owner_review"
+        packet["deliverable_status"] = "draft_created"
+        packet["draft_source"] = "ai:" + provider
+        packet["owner_approval_required"] = True
+        packet["submission_enabled"] = False
+        conn = _db()
+        conn.execute("UPDATE bounty_work_queue SET work_packet_json=? WHERE bounty_id=? AND status='claimed'",
+                     (json.dumps(packet, default=str), row["bounty_id"]))
+        conn.commit()
+        conn.close()
+        drafted += 1
+        collab_state["ai_drafts_created"] += 1
+        collab_state["last_ai_draft_at"] = utcnow()
+    return {"enabled": True, "drafted": drafted}
+
+
+def _preserve_existing_draft(existing_json: str | None, packet: dict | None) -> dict | None:
+    """Keep an AI or collaborator draft (and owner review decisions) across work-queue resyncs."""
+    if not isinstance(packet, dict) or not existing_json:
+        return packet
+    try:
+        existing = json.loads(existing_json)
+    except (TypeError, ValueError):
+        return packet
+    if not isinstance(existing, dict):
+        return packet
+    if not packet.get("internal_draft") and isinstance(existing.get("internal_draft"), dict):
+        for key in ("internal_draft", "status", "deliverable_status", "draft_source"):
+            if key in existing:
+                packet[key] = existing[key]
+    for key in ("owner_review", "owner_rejected_ai_draft"):
+        if key in existing and key not in packet:
+            packet[key] = existing[key]
+    return packet
+
+
+@router.post("/api/bounty/collaborate")
+async def api_bounty_collaborate(request: Request):
+    """Internal collaboration intake: store drafted proposals / delivery plans for owner review.
+
+    Never places bids, contacts buyers, or submits work.
+    """
+    collaboration_authorized(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "A JSON body is required.")
+    drafts = body.get("drafts") if isinstance(body, dict) and isinstance(body.get("drafts"), list) else [body]
+    if not drafts or len(drafts) > 20:
+        raise HTTPException(400, "Send between 1 and 20 drafts.")
+    cleaned = []
+    for item in drafts:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "Each draft must be an object.")
+        bounty_id = str(item.get("bounty_id") or "").strip()
+        kind = str(item.get("kind") or "proposal").strip().lower()
+        content = item.get("content", item.get("text"))
+        if not bounty_id or len(bounty_id) > 100:
+            raise HTTPException(400, "Each draft needs a bounty_id.")
+        if kind not in COLLAB_KINDS:
+            raise HTTPException(400, "kind must be one of: " + ", ".join(COLLAB_KINDS))
+        if not isinstance(content, str) or len(content.strip()) < 20:
+            raise HTTPException(400, "Each draft needs content of at least 20 characters.")
+        cleaned.append({
+            "bounty_id": bounty_id, "kind": kind,
+            "source": str(item.get("source") or "autonomous-company")[:100],
+            "title": str(item.get("title") or "")[:300],
+            "content": content.strip()[:20000],
+            "provider": str(item.get("provider") or "")[:100],
+        })
+    conn = _db()
+    _ensure_collab_schema(conn)
+    stored = []
+    for item in cleaned:
+        # Replace an earlier draft of the same kind from the same source so the queue stays small.
+        conn.execute("DELETE FROM bounty_collab_drafts WHERE bounty_id=? AND kind=? AND source=? AND status='pending_owner_review'",
+                     (item["bounty_id"], item["kind"], item["source"]))
+        cur = conn.execute(
+            "INSERT INTO bounty_collab_drafts(bounty_id,kind,source,title,content,provider,status,created_at) VALUES(?,?,?,?,?,?, 'pending_owner_review', ?)",
+            (item["bounty_id"], item["kind"], item["source"], item["title"], item["content"], item["provider"], utcnow()),
+        )
+        stored.append({"id": cur.lastrowid, "bounty_id": item["bounty_id"], "kind": item["kind"]})
+    conn.commit()
+    conn.close()
+    collab_state["drafts_received"] += len(stored)
+    collab_state["last_received_at"] = utcnow()
+    return {"ok": True, "stored": stored, "status": "pending_owner_review",
+            "authority": "Stored for owner review only; no bid, message, or submission was made."}
+
+
+@router.get("/api/bounty/collaborate")
+def api_bounty_collaboration_feed(limit: int = 50):
+    """Read-only feed: open Bounty opportunities, active bids, assignments, and collaboration drafts."""
+    status = bounty_status(limit)
+    work = bounty_work_queue(limit)
+    conn = _db()
+    _ensure_collab_schema(conn)
+    rows = conn.execute(
+        "SELECT id,bounty_id,kind,source,title,provider,status,created_at FROM bounty_collab_drafts ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    conn.close()
+    drafts = [dict(r) for r in rows]
+    drafted_keys = {d["bounty_id"] + ":" + d["kind"] for d in drafts}
+    opportunities = [{
+        "bounty_id": b.get("bounty_id"), "title": b.get("title"), "status": b.get("status"),
+        "budget_or_payout_usd": b.get("budget_or_payout_usd"), "score": b.get("score"),
+        "recommendation": b.get("recommendation"), "blockers": b.get("blockers"),
+        "has_proposal_draft": (str(b.get("bounty_id")) + ":proposal") in drafted_keys,
+    } for b in status.get("bounties", [])]
+    active_bids = [{
+        "bounty_id": b.get("bounty_id"), "title": b.get("title"), "status": b.get("status"),
+        "payout_usd": round(b["payout_cents"] / 100, 2) if b.get("payout_cents") is not None else None,
+        "has_delivery_plan": (str(b.get("bounty_id")) + ":delivery_plan") in drafted_keys,
+    } for b in status.get("bid_history", [])]
+    return {
+        "open_opportunities": opportunities,
+        "recent_bids": active_bids,
+        "assignments": [{k: a.get(k) for k in ("bounty_id", "title", "status", "payout_usd", "review_flags")} for a in work.get("assignments", [])],
+        "drafts": drafts,
+        "collaboration": dict(collab_state),
+        "ai_providers": bounty_ai_providers(),
+        "mode": "read-only feed; drafts are owner-review only",
+    }
+
+
+@router.get("/api/bounty/collaborate/drafts")
+def api_bounty_collaboration_drafts(bounty_id: str | None = None, limit: int = 50):
+    conn = _db()
+    _ensure_collab_schema(conn)
+    if bounty_id:
+        rows = conn.execute("SELECT * FROM bounty_collab_drafts WHERE bounty_id=? ORDER BY id DESC LIMIT ?", (bounty_id, max(1, min(200, limit)))).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM bounty_collab_drafts ORDER BY id DESC LIMIT ?", (max(1, min(200, limit)),)).fetchall()
+    conn.close()
+    return {"drafts": [dict(r) for r in rows], "mode": "owner-review only"}
