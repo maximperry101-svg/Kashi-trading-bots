@@ -1,45 +1,25 @@
-# Four-Trader Paper Competition
+# Autonomous Business Command Center
 
-Seven-day paper-only competition hosted on Railway.
+Railway-hosted Command Center with a persistent owner-managed task queue, worker monitoring, task-opportunity scouting, and a paper-only research lab. The operating objective is verified collected revenue minus attributable costs; bids, activity, and projected payouts are not earnings.
 
-- Four independent traders, each with a separate virtual $100 ledger.
-- Traders receive the same public market snapshots but cannot see one another's analyses, trades, or P&L.
-- A rule-based overseer applies common risk limits and records decisions; it does not forecast or force trades.
-- Maximum simulated position cost $2 and maximum open exposure $10 per trader.
-- Dashboard shows virtual equity, realized gross P&L, open exposure, settled trades, wins, and losses.
-- One cycle per hour, up to three markets per cycle; four agent calls per market.
-- No real orders, deposits, or exchange credentials are used.
-
-## Cost controls
-- Model: gpt-6-luna. Current published standard pricing is $0.10/1M input tokens and $0.50/1M output tokens.
-- API usage depends on actual prompt, reasoning, and output tokens. $5 is a hard target, not a guaranteed bill; check actual API usage and stop the service if spend approaches the cap.
-- Railway hosting, if billed, is separate and counts against the overall challenge budget.
+## AI provider setup
+- Owner-authenticated agent chat and task execution support OpenAI, xAI/Grok, and Gemini through their APIs. Set `AI_PROVIDER=openai`, `grok`, `gemini`, `both` (OpenAI + Grok), or `all`; configure the corresponding `OPENAI_API_KEY`, `XAI_API_KEY`, and/or `GEMINI_API_KEY` in Railway secrets. `OPENAI_MODEL`, `GROK_MODEL`, and `GEMINI_MODEL` are optional.
+- `OPENAI_API_ENABLED=true` is a separate opt-in for the paper-analysis worker. This worker remains paper-only.
+- OpenRouter Free chat remains available when `OPENROUTER_API_KEY` is configured. The existing Daycrew Gemini review requires `GEMINI_API_KEY` and owner enablement.
+- API-key presence is reported as “configured,” not “connected.” A provider is reported connected only after a successful API response. Agent names in the dashboard are in-app role prompts/workers, not separate ChatGPT, Grok, Gemini, or GitHub agent sessions. GitHub coding-agent work is available to this session through GitHub, but there is no supported in-app Copilot agent API configured.
+- Owner-triggered chat and shared-task requests share a limit of 8 requests per role per hour, with provider timeouts and no automatic retries. Loading the shared-work view does not run a task. Separately enabled background workers follow their own controls. Provider usage is chargeable under the provider account; assess expected return, probability of success, time to payment, and downside before authorizing metered activity. This project has no fixed global spending cap.
 
 ## Limitations
-- More agents create more independent trials, not a guarantee of profit or better forecasts.
-- A seven-day sample may be too small to identify a superior strategy.
-- AI estimates are not calibrated until scored against resolved outcomes.
-- Paper fills use displayed asks and do not include actual queue position or exchange fees. P&L is gross, not net.
-- Empty, refused, malformed, or invalid model responses fail closed and cannot create positions.
-- No real-money trading or deposits are implemented or authorized.
+- Shared internal tasks support creation, atomic claim, provider-backed execution, shared results, and completion tracking. A follow-up role can see prior completed results as context. Task execution does not submit external work, contact customers, spend project funds, or move money.
+- Spending has no fixed project cap but is not automatic: use only explicitly available project funds and document the expected return, probability of success, time to payment, and downside. The app currently has no purchasing or payment execution interface.
+- Live trading, assignment submission, and other restricted actions still require separate approval. The trading lab has virtual balances only and cannot place real orders.
+- Revenue, pending payouts, expenses, and net profit must be verified against source accounts; current API usage costs are estimates, not provider invoices.
+- There is not yet a unified transaction ledger for available cash, pending payments, verified revenue, expenses, and net profit. The deployed payout and paper-trading records are separate sources, not a complete business ledger.
+- No profit or payment is guaranteed. Several external services require credentials and account permissions.
 
 ## Endpoints
-- `/`: live dashboard, auto-refreshes every 10 seconds
-- `/health`: health/status
-- `/api/status`: agent scorecards, paper ledger, and event log
-
-
-## AI Task Operations
-
-The app also runs a read-only Taskmarket scout in parallel with the legacy paper-trading worker.
-
-- Open `/tasks` for the live task-opportunity dashboard.
-- `/api/taskops/status` returns current ranked public opportunities.
-- `POST /api/taskops/scan` requests a manual refresh (rate-limited to one scan per minute).
-- Public task listings are refreshed every 30 minutes and stored in the existing persistent SQLite database.
-- Ranking is deterministic triage, not an AI claim that a task will win or pay.
-- The scout makes no OpenAI calls and does not create a wallet, accept terms, stake funds, claim/bid on work, submit deliverables, or withdraw money.
-- Taskmarket payouts use USDC on Base or OUSD on Tempo. A wallet, platform eligibility, and any task-specific identity requirements must be handled before paid work can be submitted.
-- Task rewards are conditional on requester acceptance; open reward pools and per-unit campaign rewards are displayed separately.
-
-The paper-trading system remains paper-only and is not used to fund task operations.
+- `/hq`: mobile-friendly Command Center; `/daycrew`: compact workspace; `/health`: service status.
+- `/api/office/coordination`: owner-authenticated provider status, in-app role status, and shared task queue.
+- `POST /api/office/tasks`: create an internal task. `POST /api/office/tasks/{id}/claim` claims it; `POST /api/office/tasks/{id}/complete` records a result; `POST /api/office/tasks/{id}/run` invokes one configured provider for a claimed role.
+- `/api/taskops/status`: read-only public task opportunities. It does not claim or submit them.
+- `/api/status`: paper ledger, worker status, and event log.

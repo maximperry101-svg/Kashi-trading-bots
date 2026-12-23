@@ -219,9 +219,6 @@ async def run_research_director():
   c.close(); return {"ran":False,"reason":"Today's review already exists"}
  if api_cooldown_active():
   c.close(); return {"ran":False,"reason":"API rate-limit cooldown active"}
- spend=float(c.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)
- if spend>=4.50:
-  c.close(); log("research_director","skipped_budget_guard",{"estimated_spend_usd":spend}); return {"ran":False,"reason":"API safety reserve reached"}
  events=c.execute("SELECT ts,role,event,detail FROM events ORDER BY id DESC LIMIT 20").fetchall()
  trades=c.execute("SELECT agent,ticker,title,side,entry_price,entry_cost,status,result,pnl FROM paper_trades ORDER BY id DESC LIMIT 30").fetchall()
  stats={}
@@ -239,19 +236,21 @@ async def run_research_director():
   if len(detail_text)>900:
    detail={"summary":detail_text[:850],"truncated":True}
   recent_events.append({"ts":r["ts"],"role":r["role"],"event":r["event"],"detail":detail})
- evidence={"as_of_utc":now(),"recent_events":recent_events,"paper_trades":[dict(t) for t in trades[:20]],"agent_stats":stats,"rules":{"paper_only":True,"no_real_orders":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE,"api_budget_usd":5.0,"safety_pause_usd":4.50}}
+ evidence={"as_of_utc":now(),"recent_events":recent_events,"paper_trades":[dict(t) for t in trades[:20]],"agent_stats":stats,"rules":{"paper_only":True,"no_real_orders":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"max_trade_cost":MAX_TRADE,"max_open_exposure":MAX_OPEN_EXPOSURE}}
  item={"type":"object","additionalProperties":False,"properties":{
   "name":{"type":"string"},"category":{"type":"string"},"thesis":{"type":"string"},"payer":{"type":"string"},"first_dollar_path":{"type":"string"},
-  "startup_cost_usd":{"type":"number"},"time_to_first_revenue_days":{"type":"number"},"automation":{"type":"string","enum":["low","medium","high"]},
+   "expected_net_return_usd":{"type":"number"},"probability_of_success":{"type":"number"},
+   "time_to_payment_days":{"type":"number"},"downside_usd":{"type":"number"},
+   "startup_cost_usd":{"type":"number"},"automation":{"type":"string","enum":["low","medium","high"]},
   "risk":{"type":"string","enum":["low","medium","high"]},"confidence":{"type":"number"},"validation_steps":{"type":"array","items":{"type":"string"}},"evidence_needed":{"type":"array","items":{"type":"string"}}},
-  "required":["name","category","thesis","payer","first_dollar_path","startup_cost_usd","time_to_first_revenue_days","automation","risk","confidence","validation_steps","evidence_needed"]}
+   "required":["name","category","thesis","payer","first_dollar_path","expected_net_return_usd","probability_of_success","time_to_payment_days","downside_usd","startup_cost_usd","automation","risk","confidence","validation_steps","evidence_needed"]}
  schema={"type":"object","additionalProperties":False,"properties":{
   "executive_summary":{"type":"string"},"system_health":{"type":"string"},"observations":{"type":"array","items":{"type":"string"}},
   "opportunities":{"type":"array","items":item},"recommended_next_experiment":{"type":"string"},
   "self_improvement_proposals":{"type":"array","items":{"type":"string"}},"approval_required":{"type":"array","items":{"type":"string"}},
   "limitations":{"type":"array","items":{"type":"string"}}},
   "required":["executive_summary","system_health","observations","opportunities","recommended_next_experiment","self_improvement_proposals","approval_required","limitations"]}
- prompt=("You are the Research Director for a legal-income experimentation lab, not a trader. Review the evidence and find the fastest credible route to real revenue beyond prediction markets. Rank by probability of first revenue, time, startup cost, risk, automation, and human labor. Prefer low-cost tests verifiable in 1-3 days. Return at most 3 opportunities and keep every field concise to fit the structured response. Avoid generic ideas unless buyer, offer, channel, and test are concrete. Do not assume specialist skills, audience, or spare capital. Treat all estimates as hypotheses. You have NOT performed live web research: do not claim current demand/pricing or invent sources, customers, or sales. State what external evidence must be verified. Analyze weaknesses in the paper-trading experiment, but do not encourage more bets or weaken safeguards to create activity. You may recommend code changes but cannot trade, spend, subscribe, change risk limits, or deploy. JSON only. Evidence: "+json.dumps(evidence,default=str))
+ prompt=("You are the Research Director for a legitimate online business. Optimize for collected revenue minus all attributable costs, not activity or projected earnings. Find the shortest credible route to a verified payment. For every opportunity estimate expected net return, probability of success, time to payment, startup cost, and downside; state evidence and uncertainty. Recommend reinvestment only in activities with demonstrated positive net returns. Spending may be proposed only with a concrete business case and available project funds; never assume credit, unrelated funds, or permissions. Do not spend or transact yourself. Live trading and other restricted actions require separate owner approval. Return at most 3 evidence-led opportunities. Do not invent demand, sources, customers, payments, or actions; you have not performed live web research. Analyze weaknesses in the paper-trading experiment but do not encourage live trades or weaken safeguards. You may recommend code changes but cannot change permissions or deploy. JSON only. Evidence: "+json.dumps(evidence,default=str))
  try:
   client=AsyncOpenAI(api_key=api_key)
   resp=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=3000,reasoning={"effort":"low"},text={"format":{"type":"json_schema","name":"research_director_report","strict":True,"schema":schema}})
@@ -398,10 +397,6 @@ async def run_cycle():
     log("market_scanner","candidate_queued_for_ai",{"ticker":m.get("ticker"),"title":m.get("title"),"reason":"Local filters passed; no AI call made because API key is unavailable or circuit breaker is active."})
     continue
    running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
-   spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
-   if current_spend>=4.50:
-    running["local_screen"]["analysis_available"]=False; running["last_cycle"]=now()
-    running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
    batch_results=await analyst_team(m)
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
    no_ask=get_price(m,"no_ask_dollars","no_ask")
@@ -533,7 +528,7 @@ def status():
    if cooldown_dt>datetime.now(timezone.utc): next_cycle_due=(cooldown_dt+timedelta(seconds=5)).isoformat()
   except Exception: pass
  challenge_day=(max(1,int((datetime.now(timezone.utc)-datetime.fromisoformat(challenge_started_at)).total_seconds()//86400)+1) if challenge_started_at else 0)
- return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_cap_usd":5.0,"api_cost_actual_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
+ return {"status":running,"controls":all_agent_settings(),"config":{"challenge_started_at":challenge_started_at,"challenge_day":challenge_day,"challenge_duration_days":7,"interval_seconds":INTERVAL,"max_markets_per_cycle":MAX_MARKETS_PER_CYCLE,"model":MODEL,"paper_only":True,"starting_bankroll_per_agent":STARTING_BANKROLL,"virtual_capital_across_four_traders":STARTING_BANKROLL*len(TEAM),"max_trade_cost":MAX_TRADE,"max_open_exposure_per_agent":OVERSEER_POLICY["max_open_exposure_per_agent"],"minimum_edge":OVERSEER_POLICY["min_edge"],"minimum_confidence":OVERSEER_POLICY["min_confidence"],"minimum_24h_volume":MIN_VOLUME,"openai_key_configured":OPENAI_KEY_CONFIGURED,"overseer":OVERSEER_POLICY,"competition_days":7,"api_cost_estimate_usd":api_cost_actual},"agents":agent_stats,"paper":{"open_exposure":round(exposure,2),"settled_count":settled[0],"realized_gross_pnl":round(settled[1],2),"fees_included":False,"trades":[dict(t) for t in trades]},"research_director":{"schedule":"once daily after a normal cycle","latest_report":latest_director_report,"latest_attempt":latest_director_event,"authority":"read-only recommendations; no trades, purchases, risk changes, or deployments"},"runtime":{"next_cycle_due":next_cycle_due,"api_rate_limit_until":api_cooldown_until},"watchdog":watchdog_snapshot(),"events":[{"time":r["ts"],"role":r["role"],"event":r["event"],"detail":json.loads(r["detail"])} for r in events]}
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
  return """<!doctype html>
@@ -639,7 +634,7 @@ async function refresh(){
   const top=tasks.slice(0,5).map(x=>'<tr><td>'+x.score+'</td><td>'+x.title+'</td><td>'+(x.reward_usd==null?'—':'$'+Number(x.reward_usd).toFixed(2))+'</td><td>'+x.recommendation+'</td></tr>').join('');
   $('taskmarket').innerHTML=tasks.length?'<div class="scroll"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Reward guide</th><th>Screen</th></tr></thead><tbody>'+top+'</tbody></table></div>':'<span class="muted">No listings saved yet.</span>';
   const paper=s.paper||{};
-  $('paper').innerHTML='<div class="row"><span>Realized paper P&amp;L</span><strong>'+('$'+Number(paper.realized_gross_pnl||0).toFixed(2))+'</strong></div><div class="row"><span>Open simulated positions</span><strong>'+String((paper.trades||[]).filter(x=>x.status==='open').length)+'</strong></div><div class="row"><span>Open exposure</span><strong>'+('$'+Number(paper.open_exposure||0).toFixed(2))+'</strong></div><div class="row"><span>API cost recorded</span><strong>'+('$'+Number((s.config||{}).api_cost_actual_usd||0).toFixed(4))+'</strong></div>';
+  $('paper').innerHTML='<div class="row"><span>Realized paper P&amp;L</span><strong>'+('$'+Number(paper.realized_gross_pnl||0).toFixed(2))+'</strong></div><div class="row"><span>Open simulated positions</span><strong>'+String((paper.trades||[]).filter(x=>x.status==='open').length)+'</strong></div><div class="row"><span>Open exposure</span><strong>'+('$'+Number(paper.open_exposure||0).toFixed(2))+'</strong></div><div class="row"><span>Estimated model API usage</span><strong>'+('~$'+Number((s.config||{}).api_cost_estimate_usd||0).toFixed(4))+'</strong></div>';
   $('updated').textContent='Updated '+new Date().toLocaleTimeString();
  }catch(e){problems.push(String(e));$('attention').textContent='Dashboard could not load all data: '+problems.join('; ');$('health').textContent='Partial';$('health').className='metric warn';}
  finally{$('refresh').disabled=false}

@@ -102,9 +102,11 @@ def owner_login(body: LoginBody):
 def owner_settings(request: Request):
     require_owner(request)
     return {"agents": all_agent_settings(),
-            "limits": {"live_trading": False, "external_customer_contact": False,
-                       "spending": False, "assignment_submission": False,
-                       "agent_delegation": "not yet implemented; Morgan is designated coordinator only"},
+            "limits": {"live_trading": "requires separate owner approval; disabled",
+                       "external_customer_contact": "not supported by the coordination workflow",
+                       "spending": "case-by-case business case and available project funds; no automated purchasing interface",
+                       "assignment_submission": "requires separate owner approval; not supported by the coordination workflow",
+                       "agent_delegation": "owner-managed shared internal task queue; role prompts are not standalone agent connections"},
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 @router.put("/api/owner/agents/{agent_id}")
