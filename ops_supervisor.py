@@ -460,12 +460,19 @@ def api_supervisor_status():
     recent_agent_events = _recent_agent_events(conn, 20)
     event_cursor = _agent_event_cursor(conn)
     conn.close()
+    from bounty_ops import state as bid_state, bounty_work_queue
+    q = bounty_work_queue(100)
+    claimed = [x for x in q["assignments"] if x.get("status")=="claimed"]
+    drafted = sum(bool(((x.get("work_packet") or {}).get("internal_draft") or {}).get("text")) for x in claimed)
+    phase = "waiting_for_hire" if not claimed else ("draft_needed" if drafted<len(claimed) else "drafts_prepared")
+    if not q["last_sync"] or bid_state.get("state")!="online":
+        phase = "queue_unverified"
     team = [
-        {"role": "Opportunity Scout", "state": "online", "function": "Find and screen public Bounties"},
-        {"role": "Bid Manager", "state": "online", "function": "Place authorized bids up to $100 within rate limits"},
-        {"role": "Assignment Intake", "state": "online", "function": "Detect hires and capture full assignment and payout state"},
-        {"role": "Delivery Worker", "state": "waiting_for_hire", "function": "Prepare bounded deliverables; not yet enabled"},
-        {"role": "Quality Auditor", "state": "waiting_for_delivery", "function": "Verify evidence and acceptance criteria before submission"},
+        {"role": "Opportunity Scout", "state": bid_state.get("state","unknown"), "function": "Find and screen public Bounties"},
+        {"role": "Bid Manager", "state": "on_hold" if (bid_state.get("bid_scan") or {}).get("halt_reason") else bid_state.get("state","unknown"), "function": "Place authorized bids up to $100 within rate limits"},
+        {"role": "Assignment Intake", "state": state.get("state","unknown"), "function": "Detect hires and capture full assignment and payout state"},
+        {"role": "Delivery Worker", "state": phase, "function": "Internal work packets for assigned tasks"},
+        {"role": "Quality Auditor", "state": "queue_unverified" if phase=="queue_unverified" else "owner_review_required" if drafted else "waiting_for_delivery", "function": "Check for missing criteria and draft placeholders. Owner verifies evidence."},
     ]
     return {"team": team, "supervisor": state, "tracked_bounties": [dict(r) for r in rows],
             "recent_agent_events": recent_agent_events,
