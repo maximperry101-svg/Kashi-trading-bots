@@ -526,7 +526,128 @@ async def check_router_access():
             result = "unavailable"
     print("[daycrew-router] auth="+result, flush=True)
 
+# Read-only discovery. Never calls the bid, chat or submission endpoints.
+import re
+from urllib.parse import urlsplit
+
+_market_feed = {"state":"starting","jobs":[]}
+def _rank_openings(rows, now):
+    found = {}
+    for item in rows:
+        try:
+            title = item["title"].strip()
+            employer = item["companyName"].strip()
+            link = item["applicationLink"]
+            expires = int(item["expiryDate"])
+            if not employer or expires <= now or urlsplit(link).scheme != "https" or not urlsplit(link).hostname:
+                continue
+            t = title.lower()
+            body = re.sub(r"<[^>]*>", " ", str(item.get("description",""))).lower()
+            if re.search(r"\b(senior|sr|director|principal|chief|lead|manager|executive|automotive|collision|auto)\b",t):
+                continue
+            if not re.search(r"estimat|take[ -]?off|project coordinator|bid coordinator|preconstruction", t):
+                continue
+            if not re.search(r"\b(construction|drywall|painting|painter|commercial coatings|renovation|roofing|flooring|subcontractors|bluebeam|planswift|remodeling)\b",t+" "+body):
+                continue
+            paint = bool(re.search(r"\b(painting|drywall|coatings|painter)\b",t+" "+body))
+            junior = bool(re.search(r"\b(assistant|junior|trainee|coordinator|entry.level|jr)\b",t))
+            score = 5*paint + 3*junior + 2*("estimat" in t or "takeoff" in t)
+            flags = [n for n in ("Bluebeam","PlanSwift","On-Screen Takeoff","Xactimate") if n.lower() in body]
+            reason = ("Painting or drywall mentioned" if paint else "Construction-related") + (" · Support role" if junior else " · Check experience requirements")
+            found[str(item.get("guid") or link)] = dict(title=title[:150],company=employer[:110],url=link,expires=expires,score=score,reason=reason,tools=flags)
+        except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+            continue
+    return sorted(found.values(), key=lambda j:-j["score"])[:10]
+
+def _research_on(agent):
+    cfg = get_agent_settings(agent)
+    return bool(cfg.get("enabled") and cfg.get("research"))
+
+async def _market_loop():
+    import httpx
+    global _market_feed
+    while True:
+        try:
+            if not _research_on("market-scout"):
+                _market_feed = {"state":"paused","jobs":[]}
+                await asyncio.sleep(60)
+                continue
+            rows, errors = [], 0
+            delay = 3700
+            async with httpx.AsyncClient(timeout=15) as client:
+                for query in ("painting estimator","construction estimator","takeoff","construction coordinator"):
+                    if not _research_on("market-scout"):
+                        break
+                    try:
+                        r = await client.get("https://himalayas.app/jobs/api/search",params={"country":"US","q":query,"sort":"recent"})
+                        if r.status_code == 429:
+                            errors += 1
+                            wait = r.headers.get("retry-after","")
+                            delay = max(delay,int(wait)) if wait.isdigit() else 7200
+                            break
+                        r.raise_for_status()
+                        batch = r.json()["jobs"]
+                        if not isinstance(batch,list):
+                            raise ValueError()
+                        rows.extend(batch)
+                    except Exception:
+                        errors += 1
+                    await asyncio.sleep(2)
+            jobs = _rank_openings(rows,time.time())
+            _market_feed = dict(state=("partial" if rows else "unavailable") if errors else "checked",checked=int(time.time()),jobs=jobs,rows=len(rows))
+            print(f"[daycrew-scout] rows={len(rows)} matches={len(jobs)} errors={errors}",flush=True)
+            await asyncio.sleep(delay)
+        except Exception as exc:
+            print("[daycrew-scout] retry "+type(exc).__name__,flush=True)
+            await asyncio.sleep(3700)
+
+def _second_look(b,now):
+    from bounty_ops import _quick_task_estimate
+    a = b.get("agent") or {}
+    if not _fresh_stamp(a.get("last_scan"),15) or a.get("state")!="online":
+        return []
+    previous = {x["bounty_id"] for x in b.get("bid_history",[])}
+    review = []
+    for item in b.get("bounties",[]):
+        if item.get("flow")!="bid" or item.get("last_seen_at")!=a["last_scan"] or item.get("bounty_id") in previous or item.get("blockers"):
+            continue
+        price = item.get("budget_or_payout_usd")
+        if not isinstance(price,(int,float)) or not 5<=price<=100 or str(item.get("currency")).upper()!="USD":
+            continue
+        if item.get("expires_at"):
+            try:
+                if datetime.fromisoformat(str(item["expires_at"]).replace("Z","+00:00")).timestamp()<=now:
+                    continue
+            except ValueError:
+                continue
+        _,reason = _quick_task_estimate(item)
+        if not reason.startswith("Task scope is not confidently"):
+            continue
+        brief = str(item.get("description") or "")
+        if not re.search(r"\b(research|summary|summarize|list|audit|write|draft|compare|spreadsheet|copywriting|report)\b",brief.lower()):
+            continue
+        review.append(dict(title=item["title"],price=price,criteria=str(item.get("verification") or "")[:350],brief=brief[:450]))
+    return review[:4]
+
+@router.get("/api/daycrew/desk")
+def discovery_desk(request: Request):
+    require_owner(request)
+    from bounty_ops import bounty_status
+    now = time.time()
+    feed = dict(_market_feed) if _research_on("market-scout") else {"state":"paused","jobs":[]}
+    feed["jobs"] = [j for j in feed["jobs"] if j["expires"]>now and now-feed.get("checked",0)<7500]
+    review = _second_look(bounty_status(100),now) if _research_on("bounty-bidder") else []
+    return {**feed,"review":review}
+
 async def studio_worker():
+    scout = asyncio.create_task(_market_loop())
+    try:
+        await _monitor_loop()
+    finally:
+        scout.cancel()
+        await asyncio.gather(scout,return_exceptions=True)
+
+async def _monitor_loop():
     await check_router_access()
     while True:
         conn = _bot_db()
@@ -815,7 +936,7 @@ a{color:#87f6dc}main{max-width:980px}.stats{display:grid;grid-template-columns:r
 <svg viewBox="0 0 360 200" aria-hidden="true"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdc91"/><stop offset="1" stop-color="#ff6398"/></linearGradient><g id="desk"><path fill="#171937" d="M0 42l48-22 57 26-48 23z"/><path fill="#967ef6" d="M0 42l57 26v30L0 72z"/><path fill="#564693" d="M57 68l48-22v30L57 98z"/><path fill="#82f4df" d="M58 22l34 14v-24L58 0z"/><circle cx="30" cy="25" r="12" fill="#ffceac"/><path d="M18 25q0-23 23-9l1 6-13-4-4 8z" fill="#24203b"/><path fill="currentColor" d="M12 49q2-24 24-13l17 14-8 8-10-7v9z"/></g></defs><circle fill="url(#sky)" cx="186" cy="75" r="68"/><path stroke="#362552" stroke-width="5" d="M110 78h150M110 92h150M110 106h150"/><path fill="#1b1b3d" d="M7 128V71h29v19h26V42h25v64h26V79h32v45h91V92h33V57h17V36h18v71h12V62h31v66z"/><path fill="#56458b" d="M4 120l169-57 180 58-171 78z"/><use href="#desk" x="29" y="58" color="#ffd28f"/><use href="#desk" x="221" y="58" color="#ff92b6"/><use href="#desk" x="125" y="96" color="#75e7ce"/></svg></section>
 <div class="stats"><div><small>Tasks seen</small><b id="seen">—</b></div><div><small>Bids placed</small><b id="bids">—</b></div><div><small>Active jobs</small><b id="jobs">—</b></div><div><small>Payout records</small><b id="paid">—</b></div></div>
 <div class="row"><aside id="sync" role="status">Checking your office…</aside><button id="refresh">Refresh</button></div>
-<section id="report"><span class="tag">Next step</span><h2 id="focus">Checking assignments…</h2><p id="reason"></p><button id="review">Review with Jordan ↓</button></section>
+<section id="leads" style="overflow-wrap:anywhere;margin-top:14px"><span class="tag">Opportunity desk</span><h2>Remote work & bid review</h2><aside id="summary">Morgan checks US remote estimating jobs hourly. Jordan reviews unclear scopes.</aside><button id="unlockDesk">Owner sign in</button><div id="offers"></div><aside>Job source · <a href="https://himalayas.app" rel="noopener noreferrer" target="_blank">Himalayas</a> · Verify location and requirements before applying.</aside></section><details style="padding:12px"><summary>Team briefing · Ask all 3</summary><label for="directive">One-time review · advice only</label><textarea id="directive" rows="6" maxlength="1200">Our first goal is one confirmed payment, then $200/week net. Use your role and current evidence. Identify the biggest blocker. Morgan: rank fresh leads by likely time to payment and fit. Jordan: explain skipped bids and propose one change within existing limits. Taylor: check for stalled assignments and missing payouts. Answer only for your own role. Give one specific next action, one alternative if blocked, and the measurable result to check next. If evidence is missing, say exactly what is missing. Never invent activity, send messages, spend money or count bids as earnings.</textarea><button class="go" id="briefTeam">Ask all 3 · OpenRouter Free</button><div id="briefOutput" style="white-space:pre-wrap;overflow-wrap:anywhere"></div></details><section id="report"><span class="tag">Next step</span><h2 id="focus">Checking assignments…</h2><p id="reason"></p><button id="review">Review with Jordan ↓</button></section>
 <div class="grid"><article><h2>Your team</h2><aside>Choose a desk to see its latest work.</aside><div class="crew" id="crew"></div>
 <details><summary>Paper trading · simulation</summary><div class="crew" id="lab"></div></details>
 <div class="row"><a href="/bots">Bot Studio</a><a href="/hq">Full controls</a><a href="/preview">Draft tools</a></div></article>
@@ -851,8 +972,54 @@ function state(i){let c=controls[team[i][2]],r=records[i];return c?.enabled===fa
 function showLog(){let box=$('log');box.replaceChildren();for(let item of threads[current]){let p=document.createElement('p');p.className=item.role==='user'?'mine':'';p.textContent=item.content;box.append(p)}box.scrollTop=box.scrollHeight}
 function choose(i){drafts[current]=$('question').value;current=i;$('question').value=drafts[i];put('notice','');render();showLog();$('desk').scrollIntoView({block:'start'})}
 async function api(path,data){const r=await fetch('/api/'+path,{cache:'no-store',signal:AbortSignal.timeout(data?45000:10000),...(data?{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)}:{})});let j=await r.json();if(!r.ok){if(r.status===401&&path!=='owner/login'&&data)lock();throw Error(typeof j.detail==='string'?j.detail:'Request failed ('+r.status+')')}return j}
+function entry(root,type,value){let el=document.createElement(type);el.textContent=value;root.append(el);return el}
+let lastFeed='';
+$('briefTeam').onclick=async()=>{
+ if(!token)return login();
+ if(busy||!confirm('Ask Morgan, Jordan and Taylor using 3 OpenRouter Free requests? Sends the displayed prompt, public task titles and activity counts. No paid fallback.'))return;
+ const version=epoch;busy=true;render();$('briefTeam').disabled=true;
+ const out=$('briefOutput');out.replaceChildren();
+ try{
+ for(let i=0;i<3&&epoch===version;i++){
+ let [name,,id]=team[i];entry(out,'h3',name);let line=entry(out,'p','Checking…');
+ try{
+ const result=await api('office/chat',{provider:'openrouter',agent_id:id,message:$('directive').value,context:{status:state(i),last_check:records[i]?.at,public_titles:i===0?records[i]?.data?.titles:undefined,tasks:$('seen').textContent,bids:$('bids').textContent,jobs:$('jobs').textContent,payouts:$('paid').textContent,screening:i===1?records[i]?.data?.scan?.skipped:undefined,hires:i===2?records[i]?.data?.hires:undefined,completed:i===2?records[i]?.data?.completed:undefined}});
+ line.textContent=result.answer
+ }catch(e){line.textContent=e.message}
+ }
+ }finally{busy=false;$('briefTeam').disabled=false;render()}
+};
+function clearDesk(){lastFeed='';$('offers').replaceChildren();put('summary','Sign in to see leads and draft introductions.');$('unlockDesk').hidden=false}
+$('unlockDesk').onclick=()=>login();
+async function discovery(){
+ if(!token){clearDesk();return}
+ const ver=epoch,auth=token;
+ try{
+ const res=await fetch('/api/daycrew/desk',{headers:{Authorization:'Bearer '+auth},cache:'no-store',signal:AbortSignal.timeout(10000)});
+ if(ver!==epoch||auth!==token)return;
+ if(res.status===401){lock();return}
+ if(!res.ok)throw Error();
+ let d=await res.json();if(ver!==epoch||auth!==token)return;
+ $('unlockDesk').hidden=true;
+ put('summary','Morgan · '+d.state+(d.checked?' '+date(d.checked*1000):'')+' · '+d.jobs.length+' matches · '+d.review.length+' scope reviews');
+ if(lastFeed===JSON.stringify(d))return;
+ let box=$('offers');box.replaceChildren();
+ for(let j of d.jobs){
+ let card=entry(box,'details',''),head=entry(card,'summary',j.title+' · '+j.company);head.style.color='#78f4da';
+ entry(card,'p',j.reason+(j.tools.length?' · Check software requirements for '+j.tools.join(', '):''));
+ let link=entry(card,'a','View job and apply ↗');link.href=j.url;link.target='_blank';link.rel='noopener noreferrer';
+ entry(card,'aside','Introduction draft · edit before use');
+ let draft=entry(card,'textarea','');draft.rows=6;draft.setAttribute('aria-label','Introduction for '+j.title);
+ draft.value='Hello '+j.company+' team, I’m interested in your '+j.title+' opening. I bring about 16 years of residential and commercial painting experience, including crew leadership, scope review and pricing jobs. I can help flag prep requirements, access issues and finish details that affect labor and materials. I’m based in Indiana. Would you consider a field-experienced candidate transitioning to remote estimating support?';
+ let copy=entry(card,'button','Copy introduction');copy.onclick=async()=>{try{await navigator.clipboard.writeText(draft.value);copy.textContent='Copied'}catch{draft.select();copy.textContent='Select and copy'}};
+ }
+ if(d.review.length)entry(box,'aside','Jordan · Scope unclear. Check quantities, deadlines and prior bids. No bids sent by this review.');
+ for(let j of d.review){let el=entry(box,'details','');entry(el,'summary','$'+j.price+' guide · '+j.title);entry(el,'p',j.brief);entry(el,'aside','Acceptance criteria · '+j.criteria)}
+ lastFeed=JSON.stringify(d)
+ }catch{if(ver===epoch&&auth===token){lastFeed='';$('offers').replaceChildren();put('summary','Opportunity desk unavailable. Tap Refresh to retry.')}}
+}
 async function refresh(){
- if(loading)return;loading=true;$('refresh').disabled=true;
+ if(loading)return;loading=true;discovery();$('refresh').disabled=true;
  try{
  let responses=await Promise.allSettled(['status','bounty/status','taskops/status','ops/supervisor'].map(p=>api(p)));
  let [s,b,t,o]=responses.map(x=>x.value||{}),a=b.agent||b,q=b.work_queue||{},m=t.status||t,v=o.supervisor||o,scan=a.bid_scan||{};
