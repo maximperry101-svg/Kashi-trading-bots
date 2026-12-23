@@ -29,6 +29,7 @@ AGENT_GUIDANCE = {
 }
 
 class AgentChatRequest(BaseModel):
+    provider: Literal["openai", "openrouter"] = "openai"
     agent_id: str = Field(min_length=1, max_length=60)
     message: str = Field(min_length=1, max_length=1200)
     context: dict = Field(default_factory=dict)
@@ -41,7 +42,10 @@ async def office_agent_chat(payload: AgentChatRequest, request: Request):
         raise HTTPException(status_code=404, detail="Unknown agent.")
     if not get_agent_settings(payload.agent_id).get("chat_enabled"):
         raise HTTPException(status_code=403, detail="Chat is disabled for this agent in owner controls.")
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    free = payload.provider == "openrouter"
+    api_key = os.getenv("OPENROUTER_API_KEY" if free else "OPENAI_API_KEY", "").strip()
+    if free and not api_key:
+        raise HTTPException(503, "OpenRouter key unavailable. Check Railway variables.")
     if not api_key:
         raise HTTPException(status_code=503, detail="AI chat is unavailable because the OpenAI API key is not configured.")
     now = time.time()
@@ -59,6 +63,19 @@ async def office_agent_chat(payload: AgentChatRequest, request: Request):
         if role in ("user", "assistant") and text:
             messages.append({"role": role, "content": text})
     messages.append({"role": "user", "content": payload.message})
+    if free:
+        try:
+            async with AsyncOpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1", timeout=32, max_retries=0) as client:
+                reply = await client.chat.completions.create(
+                    model="openrouter/free", messages=[messages[0], messages[-1]], max_tokens=650)
+                answer = (reply.choices[0].message.content or "").strip()
+                if not answer:
+                    raise ValueError()
+                return {"agent_id":payload.agent_id, "answer":answer, "model":"openrouter/free"}
+        except Exception as exc:
+            code = getattr(exc, "status_code", None)
+            reason = {401:"Key rejected.", 403:"Access denied. Check provider privacy settings.", 429:"Free limit reached. Try later.", 402:"Free request declined by provider."}.get(code, "No free reply available. Try later.")
+            raise HTTPException(429 if code == 429 else 503, "OpenRouter: "+reason+" No paid fallback.") from None
     try:
         client = AsyncOpenAI(api_key=api_key)
         response = await client.responses.create(
@@ -496,7 +513,21 @@ def _run_studio_bot(bot_id, manual=False):
     finally:
         conn.close()
 
+async def check_router_access():
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    result = "missing"
+    if key:
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=7) as client:
+                r = await client.get("https://openrouter.ai/api/v1/key", headers={"Authorization":"Bearer "+key})
+                result = "verified" if r.status_code == 200 and isinstance(r.json().get("data"), dict) else "http-"+str(r.status_code)
+        except Exception:
+            result = "unavailable"
+    print("[daycrew-router] auth="+result, flush=True)
+
 async def studio_worker():
+    await check_router_access()
     while True:
         conn = _bot_db()
         try:
@@ -791,8 +822,8 @@ a{color:#87f6dc}main{max-width:980px}.stats{display:grid;grid-template-columns:r
 <article id="desk"><span class="tag" id="role"></span><h2 id="name"></h2><aside id="stamp"></aside><div id="detail"></div>
 <div class="row"><button id="change" hidden></button><button id="ask">Suggest a question</button></div>
 <hr style="border:1px solid #333556;margin:18px 0"><div id="log" aria-live="polite"></div>
-<form id="chat"><label id="label" for="question">Ask your team</label><textarea rows="3" id="question" maxlength="1200" required placeholder="What needs my attention?"></textarea><button id="send" class="go">Sign in to chat</button></form>
-<aside style="margin-top:10px">AI replies use your existing API budget. Chat gives advice only. Nothing is sent to buyers.</aside><p role="status" id="notice"></p></article></div>
+<form id="chat"><label for="provider">Chat provider</label><select id="provider"><option value="openrouter">OpenRouter · Free</option><option value="openai">OpenAI · Metered</option></select><aside id="privacy">Sends this question and activity counts to OpenRouter and its selected provider. Each free question stands alone.</aside><label id="label" for="question">Ask your team</label><textarea rows="3" id="question" maxlength="1200" required placeholder="What needs my attention?"></textarea><button id="send" class="go">Sign in to chat</button></form>
+<aside style="margin-top:10px">No automatic paid fallback. Chat gives advice only. Nothing is sent to buyers.</aside><p role="status" id="notice"></p></article></div>
 <footer>Checks every minute while open · Counts are recorded activity, not a bank balance.</footer></main>
 <dialog id="login"><form id="auth"><h2>Owner access</h2><p>Use your existing HQ owner password.</p><label>Password<input id="password" type="password" autocomplete="current-password" required></label><p id="error" role="alert"></p><div class="row"><button type="button" id="cancel">Cancel</button><button>Sign in</button></div></form></dialog>
 <dialog id="settings"><form id="custom"><h2>Personalize your office</h2><label>Office name<input id="company" maxlength="55" required></label><label>Team goal<textarea id="goal" maxlength="200" required></textarea></label><p>Saved on this device. The goal gives context to AI chat and does not change worker permissions.</p><div class="row"><button id="back" type="button">Cancel</button><button>Save</button></div></form></dialog>
@@ -814,7 +845,7 @@ function render(){
  $('change').hidden=!token||typeof enabled!=='boolean'||(current>2&&!enabled);
  put('change',(enabled?'Pause ':'Resume ')+name);$('change').disabled=busy;
  put('lock',token?'Lock office':'Owner sign in');put('label','Ask '+name);
- put('send',busy?'Working…':token?'Send to '+name+' →':'Sign in to chat');$('send').disabled=busy;$('lock').disabled=busy;
+ put('send',busy?'Working…':token?'Send to '+name+' →':'Sign in to chat');$('send').disabled=busy;$('lock').disabled=busy;$('provider').disabled=busy;
 }
 function state(i){let c=controls[team[i][2]],r=records[i];return c?.enabled===false?'Paused by owner':c?.research===false?'Research off':!r?.state?'Status unavailable':i<3&&!fresh(r.at)?'Check overdue or unknown':r.state}
 function showLog(){let box=$('log');box.replaceChildren();for(let item of threads[current]){let p=document.createElement('p');p.className=item.role==='user'?'mine':'';p.textContent=item.content;box.append(p)}box.scrollTop=box.scrollHeight}
@@ -854,12 +885,14 @@ $('change').onclick=async()=>{let [name,,id]=team[current],command=(controls[id]
  if(!confirm('Confirm '+command+'? This changes the live worker using existing permissions. An in-progress cycle may finish.'))return;
  busy=true;render();try{let r=await api('office/commands',{command,confirm_change:true});put('notice',r.message);await refresh()}catch(e){put('notice',e.message+' Check status before retrying.')}finally{busy=false;render()}};
 $('ask').onclick=()=>{if(!$('question').value||confirm('Replace your draft?'))$('question').value=team[current][3];$('question').focus()};
+$('provider').onchange=()=>{put('privacy',$('provider').value==='openai'?'Metered. Sends recent OpenAI chat, goal and desk snapshot to OpenAI.':'Sends this question and activity counts to OpenRouter and its selected provider. Each free question stands alone.')};
 $('chat').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!token)return login();
  let i=current,msg=$('question').value.trim(),version=epoch;if(!msg)return;
  busy=true;render();put('notice','');
- try{let r=await api('office/chat',{agent_id:team[i][2],message:msg,history:threads[i].slice(-6),context:{goal:$('mission').textContent,source:records[i]?.data||{},status:state(i)}});
+ let provider=$('provider').value;
+ try{let r=await api('office/chat',{provider,agent_id:team[i][2],message:msg,history:threads[i].filter(x=>x.provider==='openai').slice(-6),context:provider==='openrouter'?{status:state(i),bounty_tasks:$('seen').textContent,bounty_bids:$('bids').textContent,active_jobs:$('jobs').textContent,payout_records:$('paid').textContent,screening:i===1?records[i]?.data?.scan?.skipped:undefined}:{goal:$('mission').textContent,source:records[i]?.data||{},status:state(i)}});
  if(version!==epoch)return;
- threads[i].push({role:'user',content:msg},{role:'assistant',content:r.answer});if(current===i){if($('question').value.trim()===msg)$('question').value='';showLog()}else{drafts[i]='';put('notice','Reply ready from '+team[i][0])}
+ threads[i].push({provider,role:'user',content:msg},{provider,role:'assistant',content:(provider==='openrouter'?'OpenRouter Free':'OpenAI')+' · '+r.answer});if(current===i){if($('question').value.trim()===msg)$('question').value='';showLog()}else{drafts[i]='';put('notice','Reply ready from '+team[i][0])}
  }catch(err){put('notice',team[i][0]+': '+err.message)}finally{busy=false;render()}};
 $('edit').onclick=()=>{$('company').value=$('title').textContent;$('goal').value=$('mission').textContent;$('settings').showModal()};
 $('back').onclick=()=>$('settings').close();
