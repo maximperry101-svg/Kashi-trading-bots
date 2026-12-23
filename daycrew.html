@@ -1,0 +1,2568 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="application-name" content="Daycrew" /><meta
+    name="mobile-web-app-capable"
+    content="yes"
+  /><link rel="icon" href="/app-icon.svg" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><link rel="manifest" href="/manifest.webmanifest" /><meta
+    name="theme-color"
+    content="#0a1020"
+  /><title>Daycrew · Command Center</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --base: #090f1e;
+      --panel: #121c31;
+      --line: #283550;
+      --mint: #75f0cf;
+      --dim: #acbdd6;
+      --amber: #ffcf91;
+    }
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse 60% 390px at 75% 0, #212348, transparent), var(--base);
+      color: #f4f7ff;
+      font:
+        15px/1.5 system-ui,
+        sans-serif;
+      overflow-wrap: anywhere;
+    }
+    main {
+      max-width: 1140px;
+      margin: auto;
+      padding: 0 30px 50px;
+    }
+    header,
+    .row,
+    nav,
+    .brand,
+    .links,
+    .line,
+    .pair {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header,
+    .row,
+    .line,
+    .pair {
+      justify-content: space-between;
+    }
+    header {
+      padding: 19px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      font-size: 21px;
+      font-weight: 760;
+      letter-spacing: -0.8px;
+      gap: 9px;
+    }
+    .brand svg {
+      width: 32px;
+    }
+    button,
+    input,
+    textarea,
+    select,
+    .action {
+      border: 1px solid #354563;
+      border-radius: 11px;
+      background: #1b2943;
+      color: inherit;
+      font: inherit;
+      padding: 10px 15px;
+      min-height: 44px;
+    }
+    button,
+    .action,
+    summary {
+      cursor: pointer;
+      font-weight: 630;
+      font-size: 14px;
+    }
+    button:hover,
+    .action:hover,
+    summary:hover {
+      color: var(--mint);
+      border-color: var(--mint);
+    }
+    :focus-visible {
+      outline: 3px solid #ffce8b;
+      outline-offset: 3px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    input,
+    textarea,
+    select {
+      display: block;
+      width: 100%;
+      margin: 6px 0 12px;
+      font-size: 16px;
+      background: #0b1427;
+    }
+    label {
+      display: block;
+      margin-top: 15px;
+    }
+    .go,
+    .go:hover {
+      background: var(--mint);
+      border-color: transparent;
+      color: #082923;
+    }
+    a {
+      color: var(--mint);
+      text-underline-offset: 4px;
+    }
+    .action {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    nav {
+      gap: 4px;
+    }
+    nav a {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 11px 15px;
+      border-radius: 11px;
+      text-decoration: none;
+      color: var(--dim);
+      font-weight: 650;
+      font-size: 14px;
+    }
+    nav svg,
+    button svg {
+      width: 19px;
+      height: 19px;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    nav [aria-current],
+    nav a:hover {
+      color: var(--mint);
+      background: #17333c;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0 0 10px;
+    }
+    h1 {
+      font-size: clamp(28px, 4vw, 42px);
+      letter-spacing: -0.04em;
+      line-height: 1.12;
+    }
+    h2 {
+      font-size: 21px;
+      line-height: 1.25;
+      letter-spacing: -0.55px;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    aside,
+    small,
+    footer,
+    #privacy,
+    .dim {
+      color: var(--dim);
+      font-size: 13px;
+    }
+    .tag {
+      display: block;
+      font-size: 11px;
+      letter-spacing: 1.65px;
+      text-transform: uppercase;
+      color: var(--mint);
+      font-weight: 750;
+      margin-bottom: 9px;
+    }
+    .row,
+    .links {
+      flex-wrap: wrap;
+    }
+    .toolbar {
+      margin: 12px 0;
+      gap: 6px;
+    }
+    #refresh,
+    #edit {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--dim);
+      background: none;
+      border: 0;
+      padding: 7px;
+    }
+    #sync:before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--amber);
+      margin-right: 8px;
+    }
+    #sync.ok:before {
+      background: var(--mint);
+    }
+    .hero,
+    .card,
+    article,
+    details,
+    dialog {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 22px;
+    }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      background: linear-gradient(115deg, #19294b, #29254e);
+      padding: 28px;
+      min-height: 195px;
+      display: flex;
+      align-items: center;
+    }
+    .hero > div {
+      width: 62%;
+    }
+    .hero svg {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      height: 100%;
+      max-width: 52%;
+      z-index: -1;
+    }
+    #mission {
+      color: #d1dcf1;
+      margin: 0;
+    }
+    #edit {
+      padding: 0;
+      min-height: 44px;
+      font-size: 13px;
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+    .stats,
+    .grid,
+    .columns,
+    .trio {
+      display: grid;
+      gap: 14px;
+      margin: 16px 0;
+    }
+    .stats {
+      grid-template-columns: repeat(4, 1fr);
+    }
+    .stats a {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--panel);
+      padding: 18px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .stats a:first-child {
+      background: linear-gradient(115deg, #12333b, #10262f);
+      border-color: #25534f;
+      color: var(--mint);
+    }
+    .stats a:hover {
+      border-color: var(--mint);
+    }
+    .stats b {
+      display: block;
+      font-size: clamp(23px, 2.5vw, 32px);
+      letter-spacing: -0.04em;
+      margin: 4px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .stats small {
+      display: block;
+    }
+    .stats small:first-child {
+      color: #e8efff;
+      font-weight: 600;
+    }
+    .columns {
+      grid-template-columns: 1.35fr 1fr;
+      align-items: start;
+    }
+    .grid {
+      grid-template-columns: 1fr 1.65fr;
+      align-items: start;
+    }
+    .trio {
+      grid-template-columns: repeat(3, 1fr);
+    }
+    .pair,
+    .line {
+      padding: 13px 0;
+      border-bottom: 1px solid var(--line);
+      font-variant-numeric: tabular-nums;
+    }
+    .pair:last-child,
+    .line:last-child {
+      border: 0;
+    }
+    .pair b,
+    .line > b {
+      text-align: right;
+      flex-shrink: 0;
+      max-width: 50%;
+    }
+    .line small,
+    .pair small {
+      display: block;
+    }
+    #report {
+      border-top: 3px solid #a094ff;
+    }
+    #reason,
+    #detail,
+    #diagnosis,
+    #log p {
+      white-space: pre-wrap;
+      color: #c3d1e7;
+      margin: 12px 0 18px;
+    }
+    #reason {
+      max-height: 215px;
+      overflow: auto;
+    }
+    #roster button,
+    .crew button {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-align: left;
+      background: transparent;
+      padding: 11px 5px;
+      border-color: transparent;
+    }
+    #roster button > span:nth-child(2) {
+      flex: 1;
+    }
+    #roster button:hover,
+    .crew button[aria-pressed="true"],
+    .crew button:hover {
+      background: #1d3044;
+      border-color: #396669;
+    }
+    .face {
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      width: 38px;
+      height: 38px;
+      flex: none;
+      background: #443a6a;
+      color: #d7c6ff;
+      font-weight: 750;
+    }
+    button:nth-child(2) .face {
+      background: #164748;
+      color: var(--mint);
+    }
+    button:nth-child(3) .face {
+      background: #533048;
+      color: #ffb5cf;
+    }
+    em {
+      display: block;
+      color: var(--dim);
+      font: 400 13px/1.5 system-ui;
+    }
+    #roster button > em:last-child {
+      margin-left: auto;
+      text-align: right;
+      max-width: 42%;
+    }
+    .good {
+      color: var(--mint);
+    }
+    .warn,
+    #error,
+    #notice {
+      color: var(--amber);
+    }
+    details {
+      margin: 12px 0;
+      padding: 14px 17px;
+      border-radius: 13px;
+    }
+    details[open] > summary {
+      margin-bottom: 12px;
+    }
+    summary {
+      padding: 5px 0;
+    }
+    article details,
+    #offers details,
+    #gem {
+      background: #0e172a;
+    }
+    #gem {
+      margin-top: 18px;
+      padding: 15px;
+      border-radius: 12px;
+    }
+    #gemSwitch,
+    #unlockDesk,
+    #offers,
+    #offers button {
+      margin: 12px 0;
+    }
+    #log {
+      max-height: 360px;
+      overflow: auto;
+    }
+    #log p {
+      padding: 12px;
+      background: #0e172a;
+      border-radius: 12px;
+    }
+    #log .mine {
+      margin-left: 12%;
+      background: #194442;
+    }
+    #desk {
+      scroll-margin-top: 12px;
+    }
+    #send,
+    #briefTeam {
+      width: 100%;
+    }
+    dialog {
+      width: min(430px, 94%);
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #050917c9;
+    }
+    footer {
+      text-align: center;
+      margin-top: 28px;
+    }
+    #bars > div {
+      margin-top: 12px;
+    }
+    meter {
+      width: 100%;
+      height: 14px;
+      display: block;
+      appearance: none;
+    }
+    meter::-webkit-meter-bar {
+      background: #253450;
+      border: 0;
+    }
+    meter::-webkit-meter-optimum-value {
+      background: var(--mint);
+      border-radius: 5px;
+    }
+    @media (max-width: 850px) {
+      main {
+        padding: 0 16px calc(94px + env(safe-area-inset-bottom));
+      }
+      header {
+        padding: 12px 0;
+      }
+      nav {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: #0e172afa;
+        border-top: 1px solid var(--line);
+        padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+        z-index: 5;
+      }
+      nav a {
+        flex: 1;
+        flex-direction: column;
+        gap: 3px;
+        padding: 7px 0;
+        font-size: 12px;
+      }
+      .columns,
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .stats {
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .stats a {
+        padding: 14px;
+      }
+      .stats b {
+        font-size: 24px;
+      }
+      .card,
+      article {
+        padding: 17px;
+      }
+      .hero {
+        padding: 19px;
+        min-height: 170px;
+      }
+      .hero svg {
+        max-width: 55%;
+        height: auto;
+      }
+      .toolbar {
+        margin: 5px 0;
+      }
+      .crew {
+        display: flex;
+        flex-wrap: wrap;
+      }
+      #crew button {
+        width: 33.33%;
+        flex-direction: column;
+        text-align: center;
+        gap: 5px;
+      }
+      #crew em {
+        font-size: 12px;
+      }
+      .trio {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 520px) {
+      .hero > div {
+        width: 100%;
+      }
+      .hero svg {
+        max-width: 53%;
+      }
+      #mission {
+        max-width: 57%;
+        font-size: 14px;
+      }
+      .hero {
+        padding-bottom: 8px;
+      }
+      .stats small {
+        font-size: 12px;
+      }
+      .row {
+        gap: 7px;
+      }
+      #sync {
+        max-width: 68%;
+        font-size: 12px;
+      }
+      #lock {
+        padding: 8px 11px;
+      }
+    }
+    #inbox summary {
+      list-style: none;
+    }
+    #inbox summary::-webkit-details-marker {
+      display: none;
+    }
+    #updateLabel:after {
+      content: " ▾";
+    }
+    #inbox[open] #updateLabel:after {
+      content: " ▴";
+    }
+    #timeBudget {
+      display: block;
+      padding-top: 10px;
+      color: var(--mint);
+      font-weight: 650;
+    }
+    #budgetFields {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    #budgetFields input {
+      padding: 8px;
+    }
+    @media (max-width: 400px) {
+      #budgetFields {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+    [hidden] {
+      display: none !important;
+    }
+    #install {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--mint);
+      padding: 7px 10px;
+      background: #123337;
+      border-color: #28534f;
+    }
+    #install svg {
+      height: 16px;
+      width: 16px;
+    }
+    #brandTools {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    #healthBar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      color: inherit;
+      text-decoration: none;
+      border: 1px solid var(--line);
+      background: linear-gradient(90deg, #132c39, #141d32);
+      padding: 12px 16px;
+      border-radius: 14px;
+      margin: 14px 0;
+    }
+    #healthBar:hover {
+      border-color: var(--mint);
+    }
+    #healthBar svg {
+      stroke: var(--mint);
+      stroke-width: 1.7;
+      fill: none;
+      height: 27px;
+      width: 27px;
+      flex: none;
+    }
+    #healthBar > span:first-of-type {
+      flex: 1;
+    }
+    #healthBar small,
+    #healthBar b,
+    .worker small {
+      display: block;
+    }
+    #workerPanel .worker {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      justify-content: space-between;
+      padding: 15px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .worker:last-child {
+      border: 0 !important;
+      padding-bottom: 0 !important;
+    }
+    .worker small {
+      text-transform: capitalize;
+      margin-top: 4px;
+      font-weight: 600;
+    }
+    .worker a {
+      flex: none;
+      font-size: 14px;
+      padding: 12px 0;
+      text-decoration: none;
+    }
+    #healthBar .serviceLink {
+      color: var(--mint);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    #models .pair,
+    #sources .pair {
+      font-size: 14px;
+    }
+    #installBox p {
+      margin: 15px 0;
+    }
+    #installBox .links {
+      margin-top: 14px;
+    }
+    #installBox h2 {
+      font-size: 23px;
+    }
+    #installStatus,
+    #exportHint {
+      margin: 6px 0;
+    }
+    #installBox li {
+      margin: 10px 0;
+    }
+    #installBox ol {
+      padding-left: 18px;
+    }
+    #installBox {
+      max-height: 86dvh;
+      overflow-y: auto;
+    }
+    #installBox input {
+      margin: 10px 0;
+    }
+    #servicePane .card + .card {
+      margin-top: 14px;
+    }
+    @media (max-width: 1050px) {
+      nav a {
+        padding: 10px 8px;
+      }
+    }
+    @media (max-width: 930px) and (min-width: 851px) {
+      nav a {
+        gap: 4px;
+        font-size: 13px;
+        padding: 10px 5px;
+      }
+      #install svg {
+        display: none;
+      }
+    }
+    @media (max-width: 500px) {
+      #brandTools {
+        gap: 6px;
+      }
+      #lock,
+      #install {
+        padding: 7px 9px;
+        font-size: 13px;
+      }
+      nav {
+        gap: 1px;
+        padding-left: 4px;
+        padding-right: 4px;
+      }
+      nav a {
+        font-size: 11px;
+        gap: 4px;
+        padding: 8px 1px;
+      }
+      .brand {
+        font-size: 19px;
+        gap: 6px;
+      }
+      .brand svg {
+        width: 29px;
+      }
+      #healthBar {
+        padding: 10px 12px;
+        gap: 9px;
+      }
+      #healthBar b {
+        font-size: 14px;
+      }
+      #healthBar small {
+        font-size: 12px;
+      }
+      #healthBar .serviceLink {
+        font-size: 13px;
+      }
+    }
+    @media (max-width: 365px) {
+      #install svg {
+        display: none;
+      }
+      #lock,
+      #install {
+        font-size: 12px;
+        padding: 6px;
+      }
+      .brand {
+        font-size: 17px;
+      }
+      header {
+        gap: 3px;
+      }
+    }
+    @media (display-mode: standalone) {
+      #install {
+        display: none !important;
+      }
+    }
+  </style>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <rect width="36" height="36" rx="11" fill="#75f0cf" />
+            <path fill="#102237" d="M6 23l9-15h6l-9 15zm8 5L26 8h5L19 28z" /></svg
+          >Daycrew
+        </div>
+        <nav aria-label="Command Center">
+          <a href="#home"
+            ><svg viewBox="0 0 24 24"><path d="M3 3h7v8H3zm11 0h7v5h-7zM3 15h7v6H3zm11-3h7v9h-7z" /></svg
+            >Home</a
+          >
+          <a href="#pipeline"
+            ><svg viewBox="0 0 24 24"><path d="M4 20V10m8 10V4m8 16v-7" /></svg>Pipeline</a
+          >
+          <a href="#leads"
+            ><svg viewBox="0 0 24 24">
+              <rect x="2" y="7" width="20" height="14" rx="3" />
+              <path d="M8 7V3h8v4M2 12q10 5 20 0m-10 1v3" /></svg
+            >Leads</a
+          >
+          <a href="#team"
+            ><svg viewBox="0 0 24 24">
+              <circle cx="9" cy="8" r="4" />
+              <path d="M2 21v-2q0-5 7-5t7 5v2m0-17q7 4 0 8m2 3q4 1 4 6" /></svg
+            >Team</a
+          >
+          <a href="#services"
+            ><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5" /></svg>Services</a
+          >
+        </nav>
+        <div id="brandTools">
+          <button id="install">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" /></svg>Install</button
+          ><button id="lock">Owner sign in</button>
+        </div>
+      </header>
+      <noscript>Enable JavaScript to load the command center.</noscript>
+      <div class="row toolbar">
+        <aside id="sync" role="status">Checking services…</aside>
+        <button id="refresh">
+          <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7m1-13v6h-6" /></svg>Refresh
+        </button>
+      </div>
+      <section id="services" data-page hidden>
+        <span class="tag">System status</span>
+        <h1>Services</h1>
+        <div class="columns">
+          <article>
+            <div class="row">
+              <h2>Workers</h2>
+              <a href="/watchdog">Monitor ↗</a>
+            </div>
+            <aside id="workerCheck">Checking activity…</aside>
+            <div id="workerPanel"></div>
+            <button id="copyServices" style="margin-top: 18px">Copy status report</button>
+            <aside id="exportHint" role="status"></aside>
+            <textarea
+              readonly
+              rows="8"
+              id="workerSummary"
+              hidden
+              aria-label="Worker status report"
+            ></textarea>
+          </article>
+          <div id="servicePane">
+            <div class="card">
+              <h2 id="connection">Checking connection…</h2>
+              <div id="sources"></div>
+            </div>
+            <div class="card">
+              <h2>AI &amp; access</h2>
+              <aside>Configured means a key is present. Availability and credits can change.</aside>
+              <div id="models"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <dialog id="installBox" aria-labelledby="installHeading">
+        <span class="tag">Daycrew · Android</span>
+        <h2 id="installHeading">Install Command Center</h2>
+        <p>Open the live dashboard from your home screen. It needs an internet connection.</p>
+        <button class="go" hidden id="confirmInstall">Install Daycrew</button>
+        <ol>
+          <li>If you’re in ChatGPT, copy the link below and open it in Chrome.</li>
+          <li>
+            Open Chrome’s <b>⋮</b> menu. Choose <b>Install and create shortcut</b> or
+            <b>Add to Home screen</b>.
+          </li>
+          <li>Tap <b>Install</b> or confirm the shortcut.</li>
+        </ol>
+        <aside id="installStatus" role="status"></aside>
+        <input id="appAddress" aria-label="App link" readonly hidden />
+        <div class="links">
+          <button id="copyApp">Copy app link</button><button id="doneInstall">Close</button>
+        </div>
+      </dialog>
+      <section id="home" data-page>
+        <div class="hero">
+          <div>
+            <span class="tag">Command center</span>
+            <h1 id="title">Revenue team</h1>
+            <p id="mission">Win the first paid assignment</p>
+            <button id="edit">Edit office</button>
+          </div>
+          <svg viewBox="0 0 420 212" aria-hidden="true">
+            <defs>
+              <linearGradient id="sun" x2="0" y2="1">
+                <stop stop-color="#ffe796" />
+                <stop offset=".6" stop-color="#ff886e" />
+                <stop offset="1" stop-color="#fc529e" />
+              </linearGradient>
+              <radialGradient id="light">
+                <stop stop-color="#eb5f98" stop-opacity=".65" />
+                <stop offset="1" stop-color="#ae54c6" stop-opacity="0" />
+              </radialGradient>
+              <pattern id="windows" width="9" height="10" patternUnits="userSpaceOnUse">
+                <path stroke="#97acfe" d="M0 0h3" />
+              </pattern>
+              <g id="palm" fill="#0b142b">
+                <path d="M0 0Q-8-77 19-134Q0-75 10 0Z" />
+                <path
+                  d="M18-131q-58 5-57 45 15-23 29-22l3-10 1 7 24-15q-35 21-20 55l5-23 6-3-3-3 15-28q32 17 32 48 17-38-30-53 32-5 60 21-17-37-56-25 11-18 44-25-31-13-52 23-11-36-42-35 25 14 35 38-38-29-67 1 40-11 71 4Z"
+                />
+              </g>
+            </defs>
+            <ellipse fill="url(#light)" cx="220" cy="115" rx="209" ry="142" />
+            <circle fill="url(#sun)" cx="217" cy="105" r="79" />
+            <path
+              stroke="#733568"
+              stroke-width="3"
+              d="M135 105h164m-164 12h164m-164 13h164m-164 14h164"
+            />
+            <path
+              fill="#423564"
+              d="M20 179v-41h32v-30h24v49h25V86h11V74h8v12h13v52h21v-18h13v43h76v-36h17V99h27v33h14V76h33v94z"
+            />
+            <path
+              id="city"
+              fill="#171d40"
+              d="M0 212v-40h47v-45h20v19h35v-36h25v65h16v-32h29v19h20v-12h15v28h25v-36h17v-30h25v48h17v-30h20V94h26v83h58v35Z"
+            />
+            <use href="#city" fill="url(#windows)" style="opacity: 0.4" />
+            <path fill="#121831" d="M0 208l185-27h78l157 15v16H0" />
+            <path
+              stroke="#795396"
+              opacity=".65"
+              d="M52 206h368M97 196h323m-272-8h213m-160-7-103 31m120-31-40 31m55-31 20 31m-4-31 86 31"
+            />
+            <use href="#palm" transform="translate(351 213) scale(1.12)" />
+            <use href="#palm" transform="translate(315 213) scale(.65)" />
+          </svg>
+        </div>
+        <a id="healthBar" href="#services"
+          ><svg viewBox="0 0 24 24"><path d="M0 12h6l4-9 4 18 4-9h6" /></svg
+          ><span
+            ><b id="workerCount">Checking workers…</b
+            ><small id="workerExtra">Contacting server</small></span
+          ><span class="serviceLink">Services ›</span></a
+        >
+        <div class="stats">
+          <a href="#pipeline"
+            ><small>Successful payouts</small><b id="paid">—</b
+            ><small id="proof">Checking records</small></a
+          >
+          <a href="#pipeline"
+            ><small>Active bid value</small><b id="value">—</b
+            ><small><span id="bids">—</span> bids · potential only</small></a
+          >
+          <a href="#pipeline"
+            ><small>Active jobs</small><b id="jobs">—</b><small id="queueAge">Checking queue</small></a
+          >
+          <a href="#pipeline"
+            ><small>Open &amp; unbid</small><b id="openCount">—</b
+            ><small id="listAge">Checking listings</small></a
+          >
+        </div>
+        <div class="columns">
+          <div>
+            <details id="inbox" style="margin-top: 0">
+              <summary>
+                <span class="row"
+                  >Activity inbox <span id="updateLabel" aria-live="polite">Checking…</span></span
+                >
+              </summary>
+              <aside id="updateHint"></aside>
+              <div id="changes" style="max-height: 310px; overflow: auto"></div>
+              <div class="row" style="margin-top: 12px">
+                <button id="readAll" disabled>Mark all read</button><a href="#pipeline">View pipeline</a>
+              </div>
+            </details>
+            <section class="card" id="report">
+              <span class="tag">Next action</span>
+              <h2 id="focus">Checking assignments…</h2>
+              <p id="reason"></p>
+              <div class="links">
+                <a class="action go" id="next" href="#pipeline">View pipeline</a
+                ><button id="review">Open agent desk</button>
+              </div>
+            </section>
+            <details>
+              <summary>Worker health &amp; diagnostics</summary>
+              <div id="diagnosis"></div>
+              <a href="/watchdog">Worker monitor</a> · <a href="/operations">Operations overview</a>
+            </details>
+          </div>
+          <article>
+            <div class="row">
+              <h2>Team activity</h2>
+              <a href="#team">All agents</a>
+            </div>
+            <div id="roster"></div>
+          </article>
+        </div>
+      </section>
+      <section id="pipeline" data-page hidden>
+        <span class="tag">Bounty</span>
+        <h1>Work &amp; payouts</h1>
+        <div class="columns">
+          <article>
+            <h2>Bid ledger</h2>
+            <aside>Saved bid status can lag buyer decisions. Offers are potential work only.</aside>
+            <div id="ledger"></div>
+            <div id="ready"></div>
+            <a href="/bounty#readyQueueCard">Review bid queue ↗</a>
+          </article>
+          <article>
+            <h2>Payout records</h2>
+            <aside id="paymentTime"></aside>
+            <div id="payments"></div>
+            <a href="/ops">Assignment supervisor ↗</a>
+          </article>
+        </div>
+        <article>
+          <div class="row">
+            <h2>Assignments</h2>
+            <a href="/bounty#work">Open work packets ↗</a>
+          </div>
+          <div id="assignments"></div>
+        </article>
+        <div class="columns">
+          <article>
+            <h2>Recent bid attempts</h2>
+            <label for="filter">Filter latest 10 by title or status</label
+            ><input id="filter" type="search" placeholder="Find a bid" />
+            <div id="attempts"></div>
+            <details id="budget">
+              <summary>Is a bid worth my time?</summary>
+              <aside>Try your own numbers. This example leaves taxes out and never changes bids.</aside>
+              <div id="budgetFields">
+                <label
+                  >Offer ($)<input
+                    type="number"
+                    inputmode="decimal"
+                    id="offerAmount"
+                    min="0.01"
+                    step="0.01"
+                    value="25"
+                /></label>
+                <label
+                  >Costs ($)<input
+                    type="number"
+                    inputmode="decimal"
+                    id="costs"
+                    min="0"
+                    step="0.01"
+                    value="0"
+                /></label>
+                <label
+                  >Goal ($/hr)<input
+                    type="number"
+                    inputmode="decimal"
+                    id="hourly"
+                    min="0.01"
+                    step="0.01"
+                    value="25"
+                /></label>
+              </div>
+              <output id="timeBudget" aria-live="polite"></output>
+            </details>
+          </article>
+          <article>
+            <h2>Latest bid scan</h2>
+            <aside><span id="seen">—</span> tasks seen · <span id="scanAge"></span></aside>
+            <p id="listSummary"></p>
+            <aside id="scanTime"></aside>
+            <div id="bars"></div>
+          </article>
+        </div>
+      </section>
+      <section
+        id="leads"
+        class="card"
+        data-page
+        hidden
+        style="overflow-wrap: anywhere; margin-top: 14px"
+      >
+        <span class="tag">Opportunity desk</span>
+        <h2>Remote work & bid review</h2>
+        <aside id="summary">
+          Morgan checks US remote estimating jobs hourly. Jordan reviews unclear scopes.
+        </aside>
+        <button id="unlockDesk">Owner sign in</button>
+        <div id="gem" hidden>
+          <h3>Gemini · Bounty review</h3>
+          <aside id="gemState"></aside>
+          <p id="gemReport" style="white-space: pre-wrap"></p>
+          <aside>
+            Shares activity counts only with Google. Up to 4 attempts per 24 hours. Paid projects may
+            incur charges. Advice only.
+          </aside>
+          <button id="gemSwitch">Enable Gemini</button>
+        </div>
+        <div id="leadTools" hidden>
+          <label for="kind">Show</label
+          ><select id="kind">
+            <option value="all">All opportunities</option>
+            <option value="job">Remote jobs</option>
+            <option value="review">Bounty reviews</option></select
+          ><input
+            type="search"
+            aria-label="Search leads"
+            id="leadSearch"
+            placeholder="Search title, company or skill"
+          />
+          <aside id="matches"></aside>
+        </div>
+        <div id="offers"></div>
+        <aside>
+          Job source ·
+          <a href="https://himalayas.app" rel="noopener noreferrer" target="_blank">Himalayas</a> ·
+          Verify location and requirements before applying.
+        </aside>
+      </section>
+      <section id="team" data-page hidden>
+        <div class="grid">
+          <article>
+            <h2>Your team</h2>
+            <aside>Choose a desk to see its latest work.</aside>
+            <div class="crew" id="crew"></div>
+            <details>
+              <summary>Paper trading &amp; bid checks</summary>
+              <div class="crew" id="lab"></div>
+            </details>
+            <div class="row">
+              <a href="/bots">Bot Studio</a><a href="/hq">Full controls</a
+              ><a href="/preview">Draft tools</a>
+            </div>
+          </article>
+          <article id="desk">
+            <span class="tag" id="role"></span>
+            <h2 id="name"></h2>
+            <aside id="stamp"></aside>
+            <div id="detail"></div>
+            <div class="row">
+              <button id="change" hidden></button><button id="ask">Suggest a question</button>
+            </div>
+            <hr style="border: 1px solid #333556; margin: 18px 0" />
+            <div id="log" aria-live="polite"></div>
+            <form id="chat">
+              <label for="provider">Chat provider</label
+              ><select id="provider">
+                <option value="openrouter">OpenRouter · Free</option>
+                <option value="openai">OpenAI · Metered</option>
+              </select>
+              <aside id="privacy">
+                Sends this question and activity counts to OpenRouter and its selected provider. Each
+                free question stands alone.
+              </aside>
+              <label id="label" for="question">Ask your team</label
+              ><textarea
+                rows="3"
+                id="question"
+                maxlength="1200"
+                required
+                placeholder="What needs my attention?"
+              ></textarea
+              ><button id="send" class="go">Sign in to chat</button>
+            </form>
+            <aside style="margin-top: 10px">
+              No automatic paid fallback. Chat gives advice only. Nothing is sent to buyers.
+            </aside>
+            <p role="status" id="notice"></p>
+          </article>
+        </div>
+        <details style="padding: 12px">
+          <summary>Team briefing · Ask all 3</summary>
+          <label for="directive">One-time review · advice only</label
+          ><textarea id="directive" rows="6" maxlength="1200">
+Our first goal is one confirmed payment, then $200/week net. Use your role and current evidence. Identify the biggest blocker. Morgan: rank fresh leads by likely time to payment and fit. Jordan: explain skipped bids and propose one change within existing limits. Taylor: check for stalled assignments and missing payouts. Answer only for your own role. Give one specific next action, one alternative if blocked, and the measurable result to check next. If evidence is missing, say exactly what is missing. Never invent activity, send messages, spend money or count bids as earnings.</textarea
+          ><button class="go" id="briefTeam">Ask all 3 · OpenRouter Free</button>
+          <div id="briefOutput" style="white-space: pre-wrap; overflow-wrap: anywhere"></div>
+        </details>
+      </section>
+      <footer>Checks every minute while open · Counts are recorded activity, not a bank balance.</footer>
+    </main>
+    <dialog id="login">
+      <form id="auth">
+        <h2>Owner access</h2>
+        <p>Use your existing HQ owner password.</p>
+        <label
+          >Password<input id="password" type="password" autocomplete="current-password" required
+        /></label>
+        <p id="error" role="alert"></p>
+        <div class="row"><button type="button" id="cancel">Cancel</button><button>Sign in</button></div>
+      </form>
+    </dialog>
+    <dialog id="settings">
+      <form id="custom">
+        <h2>Personalize your office</h2>
+        <label>Office name<input id="company" maxlength="55" required /></label
+        ><label>Team goal<textarea id="goal" maxlength="200" required></textarea></label>
+        <p>
+          Saved on this device. The goal gives context to AI chat and does not change worker permissions.
+        </p>
+        <div class="row"><button id="back" type="button">Cancel</button><button>Save</button></div>
+      </form>
+    </dialog>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        put = (id, t) => ($(id).textContent = t),
+        tokenKey = "ai_hq_owner_token",
+        get = (k) => {
+          try {
+            return localStorage.getItem(k);
+          } catch {
+            return null;
+          }
+        };
+      const team = [
+        [
+          "Morgan",
+          "Opportunity scout",
+          "market-scout",
+          "Which opportunities fit our goal? List the strongest evidence and any missing requirements.",
+        ],
+        [
+          "Jordan",
+          "Bounty bids",
+          "bounty-bidder",
+          "Explain why the latest scan did or did not produce new bids. What one change would you test without increasing spend?",
+        ],
+        [
+          "Taylor",
+          "Jobs & payouts",
+          "supervisor",
+          "What work is assigned, what is due, and which payouts can you verify?",
+        ],
+        ...["Avery", "Blake", "Cameron", "Devon"].map((n, i) => [
+          n,
+          ["Fundamentals", "Contract rules", "Quantitative analysis", "Contrarian review"][i] +
+            [
+              " · Paper-trading simulation + Ready-Bid QA: Fit",
+              " · Paper-trading simulation + Ready-Bid QA: Rules & Window",
+              " · Paper-trading simulation + Ready-Bid QA: Pricing & Lowball Guard",
+              " · Paper-trading simulation + Ready-Bid QA: Proof & Deliverable QA",
+            ][i],
+          "trader_" + ["fundamentals", "rules", "quant", "contrarian"][i],
+          "Summarize your paper-only findings and uncertainties.",
+        ]),
+      ];
+      let token = get(tokenKey) || "",
+        current = 1,
+        focus = 1,
+        loading = false,
+        busy = false,
+        records = [],
+        controls = {},
+        threads = team.map(() => []),
+        drafts = team.map(() => ""),
+        epoch = 0;
+      const buttons = team.map(([name, role], i) => {
+        let b = document.createElement("button");
+        b.innerHTML =
+          '<span class="face">' +
+          name[0] +
+          "</span><span>" +
+          name +
+          "<em>" +
+          role +
+          "</em><em></em></span>";
+        b.onclick = () => choose(i);
+        $(i < 3 ? "crew" : "lab").append(b);
+        return b;
+      });
+      const date = (x) =>
+          x != null && x !== "" && Number.isFinite(new Date(x).getTime())
+            ? new Date(x).toLocaleString()
+            : "Unknown",
+        fresh = (x) => {
+          let d = Date.now() - Date.parse(x);
+          return d >= -60000 && d < 900000;
+        },
+        num = (x) => (Number.isFinite(x) ? x : "—");
+      function render() {
+        roster.forEach((el, i) => {
+          el.textContent = state(i);
+          el.className = state(i) === "online" ? "good" : "dim";
+        });
+        buttons.forEach((b, i) => {
+          b.setAttribute("aria-pressed", i === current);
+          b.querySelector("em:last-child").textContent = state(i);
+        });
+        const [name, role, id] = team[current],
+          r = records[current] || {};
+        put("name", name);
+        put("role", role);
+        put("stamp", state(current) + " · Last check " + date(r.at));
+        put("detail", r.summary || "Waiting for data");
+        let enabled = controls[id]?.enabled;
+        $("change").hidden = !token || typeof enabled !== "boolean" || (current > 2 && !enabled);
+        put("change", (enabled ? "Pause " : "Resume ") + name);
+        $("change").disabled = busy;
+        put("lock", token ? "Lock office" : "Owner sign in");
+        put("label", "Ask " + name);
+        put("send", busy ? "Working…" : token ? "Send to " + name + " →" : "Sign in to chat");
+        $("send").disabled = busy;
+        $("lock").disabled = busy;
+        $("provider").disabled = busy;
+      }
+      function state(i) {
+        let c = controls[team[i][2]],
+          r = records[i];
+        return c?.enabled === false
+          ? "Paused by owner"
+          : c?.research === false
+            ? "Research off"
+            : !r?.state
+              ? "Status unavailable"
+              : i < 3 &&
+                  !(i === 0
+                    ? Date.now() - Date.parse(r.at) < ((r.interval || 1800) + 300) * 1000
+                    : fresh(r.at))
+                ? "Check overdue or unknown"
+                : r.state;
+      }
+      function showLog() {
+        let box = $("log");
+        box.replaceChildren();
+        for (let item of threads[current]) {
+          let p = document.createElement("p");
+          p.className = item.role === "user" ? "mine" : "";
+          p.textContent = item.content;
+          box.append(p);
+        }
+        box.scrollTop = box.scrollHeight;
+      }
+      function choose(i) {
+        if ($("team").hidden) {
+          history.pushState(null, "", "#team");
+          view();
+        }
+        drafts[current] = $("question").value;
+        current = i;
+        $("question").value = drafts[i];
+        put("notice", "");
+        render();
+        showLog();
+        $("desk").scrollIntoView({ block: "start" });
+      }
+      async function api(path, data) {
+        const r = await fetch(path === "/health" ? "/health" : "/api/" + path, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(data ? 45000 : 10000),
+          ...(data
+            ? {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: "Bearer " + token } : {}),
+                },
+                body: JSON.stringify(data),
+              }
+            : {}),
+        });
+        let j = await r.json();
+        if (!r.ok) {
+          if (r.status === 401 && path !== "owner/login" && data) lock();
+          throw Error(typeof j.detail === "string" ? j.detail : "Request failed (" + r.status + ")");
+        }
+        return j;
+      }
+      function entry(root, type, value) {
+        let el = document.createElement(type);
+        el.textContent = value;
+        root.append(el);
+        return el;
+      }
+      const workerNames = {
+        bounty_worker: ["Bounty bids", "/bounty", "View bids"],
+        ops_supervisor: ["Jobs & payouts", "/ops", "Check hires"],
+        job_search: ["Remote job search", "#leads", "See jobs"],
+        task_scout: ["Taskmarket scout", "/tasks", "See tasks"],
+        bot_studio: ["Bot Studio", "/bots", "Manage"],
+        gemini_review: ["Gemini review", "#leads", "See review"],
+        market_scanner: ["Paper trading", "/", "Simulation"],
+      };
+      const pretty = (x) => String(x || "unknown").replaceAll("_", " ");
+      const namesForApi = [
+        "Agent settings",
+        "Bounty",
+        "Taskmarket",
+        "Supervisor",
+        "Bid totals",
+        "Worker monitor",
+        "App health",
+        "Owner access",
+      ];
+      function serviceBoard(watch, settings, health, owner, results) {
+        const now = Date.now();
+        const recentCheck = fresh(watch?.checked_at);
+        const list = Array.isArray(watch?.workers) ? watch.workers : [];
+        const box = $("workerPanel");
+        box.replaceChildren();
+        let running = 0,
+          paused = 0,
+          waiting = 0;
+        let summary = [];
+        for (const [key, [name, url, verb]] of Object.entries(workerNames)) {
+          const w = list.find((x) => x?.worker === key);
+          const elapsed = now - Date.parse(w?.last_activity);
+          let status = recentCheck && w ? w.health : "unknown";
+          if (status === "online") {
+            if (
+              w.task_alive !== true ||
+              ["setup_required", "awaiting_account_claim", "waiting_for_agent_credentials"].includes(
+                w.state,
+              )
+            )
+              status = "check setup";
+            else if (!Number.isFinite(elapsed) || w.state === "starting") status = "starting";
+            else if (elapsed < -60000 || elapsed > 1000 * w.stale_after_seconds) status = "stale";
+          }
+          if (status === "online") running++;
+          else if (status === "paused_by_policy") paused++;
+          else waiting++;
+          const row = entry(box, "div", "");
+          row.className = "worker";
+          const info = entry(row, "div", "");
+          entry(info, "b", name);
+          const stateName = status === "paused_by_policy" ? "paused" : pretty(status);
+          entry(
+            info,
+            "small",
+            stateName + " · " + (w?.last_activity ? age(w.last_activity) : "No check recorded"),
+          ).className = status === "online" ? "good" : status === "paused_by_policy" ? "dim" : "warn";
+          if (w?.detail && recentCheck) entry(info, "aside", String(w.detail).slice(0, 125));
+          if (w?.state && status === "check setup") entry(info, "aside", pretty(w.state));
+          const target = entry(row, "a", verb + " ›");
+          target.href = url;
+          summary.push(name + " — " + stateName);
+        }
+        const count = Object.keys(workerNames).length;
+        put("workerCount", !recentCheck ? "Status unavailable" : running + " of " + count + " online");
+        put(
+          "workerExtra",
+          !recentCheck
+            ? "Check connection"
+            : [paused ? paused + " paused" : "", waiting ? waiting + " to check" : ""]
+                .filter(Boolean)
+                .join(" · ") || "Workers reporting",
+        );
+        $("workerCount").className = waiting ? "warn" : "good";
+        put(
+          "workerCheck",
+          recentCheck ? "Checked " + date(watch.checked_at) : "Worker report missing or outdated",
+        );
+        const endpoints = $("sources");
+        endpoints.replaceChildren();
+        const failed = namesForApi.filter(
+          (n, i) =>
+            results[i]?.status !== "fulfilled" ||
+            (i === 6 && !health?.ok) ||
+            (i === 5 && !recentCheck) ||
+            (i === 4 && results[i]?.value?.bids?.error),
+        );
+        for (const name of namesForApi) {
+          const ok = !failed.includes(name);
+          pair(endpoints, name, ok ? "Responding" : "Check").className = ok ? "good" : "warn";
+        }
+        const providerBox = $("models");
+        providerBox.replaceChildren();
+        const configured = settings?.runtime?.ai_providers || {};
+        for (const [id, title] of [
+          ["openrouter", "OpenRouter"],
+          ["gemini", "Gemini"],
+          ["openai", "OpenAI"],
+        ]) {
+          const value = configured[id];
+          pair(
+            providerBox,
+            title,
+            typeof value !== "boolean" ? "Unknown" : value ? "Configured" : "Missing",
+            id === "openai" && settings?.runtime?.openai_cooldown_active
+              ? "Cooldown until " + date(settings.runtime.api_rate_limit_until)
+              : "",
+          );
+        }
+        pair(
+          providerBox,
+          "Owner password",
+          typeof owner?.password_configured !== "boolean"
+            ? "Unknown"
+            : owner.password_configured
+              ? "Configured"
+              : "Missing",
+        );
+        const cost = settings?.config?.api_cost_actual_usd;
+        pair(
+          providerBox,
+          "Logged API costs",
+          Number.isFinite(cost) ? currency.format(cost) : "—",
+          "Excludes hosting and untracked charges",
+        );
+        $("workerSummary").value = summary.join("\n");
+        put(
+          "connection",
+          health?.ok === true
+            ? failed.length
+              ? "Partial connection"
+              : "Connected"
+            : "App check unavailable",
+        );
+        return failed;
+      }
+      $("copyServices").onclick = async () => {
+        const report = ["Daycrew · " + $("workerCheck").textContent, $("workerSummary").value].join(
+          "\n",
+        );
+        try {
+          await navigator.clipboard.writeText(report);
+          put("exportHint", "Copied service status.");
+        } catch {
+          $("workerSummary").hidden = false;
+          $("workerSummary").select();
+          put("exportHint", "Select and copy this report.");
+        }
+      };
+      let installOffer;
+      function installed() {
+        return matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+      }
+      function showInstaller() {
+        if (installed()) return;
+        if (!$("installBox").open) $("installBox").showModal();
+      }
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        installOffer = e;
+        $("confirmInstall").hidden = false;
+      });
+      $("confirmInstall").onclick = async () => {
+        if (!installOffer) return;
+        const offer = installOffer;
+        installOffer = null;
+        $("confirmInstall").hidden = true;
+        try {
+          await offer.prompt();
+          const result = await offer.userChoice;
+          if (result.outcome === "accepted") $("installBox").close();
+        } catch {
+          put("installStatus", "Use the Chrome menu to install Daycrew.");
+        }
+      };
+      $("install").onclick = showInstaller;
+      $("install").hidden = installed();
+      $("doneInstall").onclick = () => $("installBox").close();
+      $("installBox").onclose = () => {
+        if (location.hash === "#install") history.replaceState(null, "", "#home");
+      };
+      window.addEventListener("appinstalled", () => {
+        $("install").hidden = true;
+        $("installBox").close();
+      });
+      $("copyApp").onclick = async () => {
+        const link = location.origin + "/daycrew";
+        try {
+          await navigator.clipboard.writeText(link);
+          put("installStatus", "Link copied. Paste it into Chrome.");
+        } catch {
+          $("appAddress").value = link;
+          $("appAddress").hidden = false;
+          $("appAddress").select();
+        }
+      };
+      if (location.hash === "#install") showInstaller();
+      window.addEventListener("online", () => refresh());
+      window.addEventListener("offline", () => {
+        $("sync").classList.remove("ok");
+        put("sync", "Offline · Last readings may be stale");
+        put("connection", "Offline");
+        put("workerCount", "Offline");
+        put("workerExtra", "Reconnect to refresh");
+      });
+
+      const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+      const cash = (c) => (Number.isSafeInteger(c) ? currency.format(c / 100) : "—");
+      function age(at) {
+        let mins = Math.floor((Date.now() - Date.parse(at)) / 60000);
+        return !Number.isFinite(mins) || mins < -1
+          ? "Time unknown"
+          : mins <= 0
+            ? "Just now"
+            : mins < 60
+              ? mins + " min ago"
+              : mins < 1440
+                ? Math.floor(mins / 60) + " hr ago"
+                : Math.floor(mins / 1440) + " days ago";
+      }
+      function view() {
+        const page =
+          Array.from(document.querySelectorAll("[data-page]")).find(
+            (p) => "#" + p.id === location.hash,
+          ) || $("home");
+        document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p !== page));
+        document.querySelectorAll("nav a").forEach((a) => {
+          if (a.hash === "#" + page.id) a.setAttribute("aria-current", "page");
+          else a.removeAttribute("aria-current");
+        });
+        window.scrollTo(0, 0);
+      }
+      document.addEventListener("click", (e) => {
+        const link = e.target.closest('a[href^="#"]');
+        if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+        view();
+      });
+      window.addEventListener("popstate", view);
+      window.addEventListener("hashchange", view);
+      view();
+      const roster = team.slice(0, 3).map(([name, role], i) => {
+        const btn = entry($("roster"), "button", "");
+        entry(btn, "span", name[0]).className = "face";
+        entry(entry(btn, "span", name), "em", role);
+        btn.onclick = () => choose(i);
+        return entry(btn, "em", "Checking…");
+      });
+      function pair(root, label, value, sub) {
+        const row = entry(root, "div", "");
+        row.className = "pair";
+        const title = entry(row, "span", label);
+        if (sub) entry(title, "small", sub);
+        return entry(row, "b", value);
+      }
+      const activityLabels = {
+        pending_hire_detected: "Pending hire",
+        new_hire_detected: "Hire detected",
+        status_changed: "Assignment update",
+        payout_status_changed: "Payout update",
+      };
+      const readKey = "dc.activity.readThrough";
+      let readThrough = Number(get(readKey)) || 0,
+        activity = [],
+        validFeed = false;
+      function drawActivity() {
+        const box = $("changes");
+        box.replaceChildren();
+        const unread = activity.filter((e) => Date.parse(e.created_at) > readThrough);
+        $("readAll").disabled = !validFeed || !unread.length;
+        put(
+          "updateLabel",
+          !validFeed ? "Updates unavailable" : unread.length ? unread.length + " unread" : "Up to date",
+        );
+        put(
+          "updateHint",
+          !validFeed
+            ? "Waiting for a recent supervisor check."
+            : activity.length
+              ? "Latest hires, job changes and payout updates from the last 25 records. Read status stays on this device."
+              : "No hire, job or payout changes in the last 25 records.",
+        );
+        $("updateLabel").className = validFeed && !unread.length ? "dim" : "warn";
+        if (!validFeed) return;
+        for (const e of activity) {
+          const row = entry(box, "div", "");
+          row.className = "pair";
+          const info = entry(row, "div", "");
+          entry(
+            info,
+            "small",
+            (Date.parse(e.created_at) > readThrough ? "● Unread · " : "") +
+              activityLabels[e.event] +
+              " · " +
+              date(e.created_at),
+          ).className = Date.parse(e.created_at) > readThrough ? "good" : "dim";
+          entry(info, "div", e.title || "Untitled work");
+          const status = [e.old_status, e.new_status].filter(Boolean).join(" → ").replaceAll("_", " ");
+          if (status) entry(info, "small", status);
+        }
+      }
+      function updateActivity(v) {
+        validFeed = v.state === "online" && fresh(v.last_check) && Array.isArray(v.recent_events);
+        activity = validFeed
+          ? v.recent_events
+              .filter(
+                (e) =>
+                  e &&
+                  Object.hasOwn(activityLabels, e.event) &&
+                  Number.isFinite(Date.parse(e.created_at)),
+              )
+              .slice(0, 25)
+          : [];
+        drawActivity();
+      }
+      $("readAll").onclick = () => {
+        if (!validFeed || !activity.length) return;
+        readThrough = Math.max(readThrough, ...activity.map((e) => Date.parse(e.created_at)));
+        drawActivity();
+        try {
+          localStorage.setItem(readKey, String(readThrough));
+        } catch {
+          put("updateHint", "Read status lasts until you reload this page.");
+        }
+      };
+      function bidTime() {
+        const amount = $("offerAmount").valueAsNumber,
+          fees = $("costs").valueAsNumber,
+          target = $("hourly").valueAsNumber;
+        const result = $("timeBudget");
+        if (![amount, fees, target].every(Number.isFinite) || amount <= 0 || target <= 0 || fees < 0) {
+          result.textContent = "Enter an offer and hourly target above zero, plus any costs.";
+          return;
+        }
+        const left = Math.round(amount * 100) - Math.round(fees * 100),
+          rate = Math.round(target * 100);
+        if (rate < 1 || ![left, rate].every(Number.isSafeInteger)) {
+          result.textContent = "Check your amounts.";
+          return;
+        }
+        const minutes = Math.floor((left * 60) / rate);
+        result.textContent =
+          left <= 0
+            ? "Costs use up the entire offer."
+            : cash(left) +
+              " after costs · " +
+              (minutes < 1 ? "Under 1 minute" : minutes + " min maximum") +
+              " including revisions, if paid.";
+      }
+      for (const id of ["offerAmount", "costs", "hourly"]) $(id).oninput = bidTime;
+      bidTime();
+
+      let recent;
+      function filterBids() {
+        const box = $("attempts"),
+          term = $("filter").value.trim().toLowerCase();
+        box.replaceChildren();
+        if (!Array.isArray(recent)) return entry(box, "aside", "Bid history unavailable.");
+        for (const r of recent) {
+          if (![r.title, r.status].join(" ").toLowerCase().includes(term)) continue;
+          pair(
+            box,
+            r.title || "Untitled bid",
+            cash(r.payout_cents),
+            (r.status || "Unknown") +
+              " · " +
+              date(r.attempted_at) +
+              (Number.isFinite(r.estimated_minutes) &&
+              r.estimated_minutes > 0 &&
+              Number.isSafeInteger(r.payout_cents)
+                ? " · " +
+                  r.estimated_minutes +
+                  " min · " +
+                  cash(Math.round((r.payout_cents * 60) / r.estimated_minutes)) +
+                  "/hr gross if paid"
+                : ""),
+          );
+        }
+        if (!box.childElementCount)
+          entry(box, "aside", term ? "No matching attempts." : "No attempts recorded.");
+      }
+      $("filter").oninput = filterBids;
+      function pipeline(c, b, a, q, v, verified, scan) {
+        const bids = c.bids && !c.bids.error ? c.bids : {},
+          ready = c.ready_queue || {};
+        const amount = Number.isFinite(bids.active_total_usd)
+          ? currency.format(bids.active_total_usd)
+          : "—";
+        put("value", amount);
+        put("bids", num(bids.active_count));
+        put("proof", verified ? "Recorded · " + age(v.last_check) : "Unverified");
+        put("queueAge", fresh(q.last_sync) ? "Synced · " + age(q.last_sync) : "Sync overdue or unknown");
+        put("scanAge", "Last scan · " + age(a.last_scan));
+        for (const id of ["ledger", "payments", "assignments", "bars", "ready"]) $(id).replaceChildren();
+        pair($("ledger"), "Active offers", amount, num(bids.active_count) + " marked active").className =
+          "good";
+        for (const [label, count] of Object.entries(bids.by_status || {}))
+          if (label !== "active") pair($("ledger"), label, count);
+        pair(
+          $("ready"),
+          "Ready to bid",
+          num(ready.queued),
+          "Blocked " +
+            num(ready.blocked) +
+            " · Stale " +
+            num(ready.stale) +
+            " · Errors " +
+            num(ready.error),
+        );
+        if (ready.halt_reason) entry($("ready"), "p", ready.halt_reason).className = "warn";
+        put(
+          "paymentTime",
+          verified
+            ? "Supervisor checked " + date(v.last_check) + ". Check your bank for deposits."
+            : "Supervisor data missing or stale. Refresh to verify.",
+        );
+        for (const [key, label] of [
+          ["succeeded", "Successful"],
+          ["pending", "Pending"],
+          ["held", "Held"],
+          ["canceled", "Canceled"],
+        ]) {
+          const cell = pair($("payments"), label, verified ? cash(v["payouts_" + key + "_cents"]) : "—");
+          if (key === "succeeded" && verified) cell.className = "good";
+        }
+        const queue = $("assignments");
+        entry(
+          queue,
+          "aside",
+          "Last sync · " + date(q.last_sync) + " · " + num(q.active_assignments) + " active",
+        );
+        const rows = (q.assignments || []).filter((x) =>
+          ["claimed", "submitted", "reviewing", "disputed", "rejected"].includes(x.status),
+        );
+        if (!rows.length)
+          entry(
+            queue,
+            "p",
+            fresh(q.last_sync) && q.active_assignments === 0
+              ? "No active assignments."
+              : "Check work packets for the latest assignments.",
+          );
+        for (const job of rows)
+          pair(queue, job.title || "Assignment", job.status, (job.review_flags || []).join(" · "));
+        recent = b.bid_history;
+        filterBids();
+        put(
+          "scanTime",
+          date(a.last_scan) +
+            " · " +
+            num(scan.candidate_count) +
+            " checked · " +
+            num(scan.eligible_count) +
+            " eligible · " +
+            num(scan.placed) +
+            " placed",
+        );
+        const bars = $("bars"),
+          skips = Object.entries(scan.skipped || {})
+            .filter(([, n]) => Number.isFinite(n) && n > 0)
+            .sort((x, y) => y[1] - x[1]);
+        if (scan.halt_reason) entry(bars, "p", scan.halt_reason).className = "warn";
+        if (!skips.length) entry(bars, "aside", "No skip reasons reported.");
+        for (const [reason, n] of skips) {
+          const row = entry(bars, "div", ""),
+            label = reason.replaceAll("_", " ") + " · " + n;
+          entry(row, "span", label);
+          const bar = entry(row, "meter", "");
+          bar.max = skips[0][1];
+          bar.value = n;
+          bar.setAttribute("aria-label", label);
+        }
+      }
+      function filterLeads() {
+        let count = 0,
+          term = $("leadSearch").value.trim().toLowerCase();
+        for (const el of $("offers").children) {
+          const match = $("kind").value === "all" || el.dataset.kind === $("kind").value;
+          el.hidden = !match || !el.textContent.toLowerCase().includes(term);
+          if (!el.hidden) count++;
+        }
+        put(
+          "matches",
+          count
+            ? count + " shown"
+            : "No matches. Try a different filter or check back after the next scan.",
+        );
+      }
+      $("kind").onchange = filterLeads;
+      $("leadSearch").oninput = filterLeads;
+
+      let lastFeed = "";
+      $("briefTeam").onclick = async () => {
+        if (!token) return login();
+        if (
+          busy ||
+          !confirm(
+            "Ask Morgan, Jordan and Taylor using 3 OpenRouter Free requests? Sends the displayed prompt, public task titles and activity counts. No paid fallback.",
+          )
+        )
+          return;
+        const version = epoch,
+          brief = $("directive").value;
+        busy = true;
+        render();
+        $("briefTeam").disabled = true;
+        const out = $("briefOutput");
+        out.replaceChildren();
+        try {
+          for (let i = 0; i < 3 && epoch === version; i++) {
+            let [name, , id] = team[i];
+            entry(out, "h3", name);
+            let line = entry(out, "p", "Checking…");
+            try {
+              const result = await api("office/chat", {
+                provider: "openrouter",
+                agent_id: id,
+                message: brief,
+                context: {
+                  status: state(i),
+                  last_check: records[i]?.at,
+                  public_titles: i === 0 ? records[i]?.data?.titles : undefined,
+                  taskmarket_blockers: i === 0 ? records[i]?.data?.blockers : undefined,
+                  tasks: $("seen").textContent,
+                  bids: $("bids").textContent,
+                  jobs: $("jobs").textContent,
+                  payouts: $("paid").textContent,
+                  screening: i === 1 ? records[i]?.data?.scan?.skipped : undefined,
+                  hires: i === 2 ? records[i]?.data?.hires : undefined,
+                  completed: i === 2 ? records[i]?.data?.completed : undefined,
+                },
+              });
+              line.textContent = result.answer;
+            } catch (e) {
+              line.textContent = e.message;
+            }
+          }
+        } finally {
+          busy = false;
+          $("briefTeam").disabled = false;
+          render();
+        }
+      };
+      function showGem(g) {
+        $("gem").hidden = false;
+        put(
+          "gemState",
+          (g.enabled ? "Enabled" : "Off") +
+            " · Model " +
+            g.access +
+            (g.last ? " · Last attempt " + date(g.last * 1000) : ""),
+        );
+        put(
+          "gemReport",
+          g.report?.replaceAll("**", "") || "Runs when fresh counts change, at least six hours apart.",
+        );
+        put("gemSwitch", g.enabled ? "Pause Gemini" : "Enable Gemini");
+        $("gemSwitch").disabled = !g.enabled && g.access !== "ready";
+        $("gemSwitch").onclick = async () => {
+          if (
+            !g.enabled &&
+            !confirm(
+              "Confirm this Google project is on the Free Tier. Enable recurring reviews of activity counts? If billing changes, Google may charge you.",
+            )
+          )
+            return;
+          let v = epoch;
+          $("gemSwitch").disabled = true;
+          try {
+            let d = await api("daycrew/gemini", { enabled: !g.enabled });
+            if (v === epoch) showGem(d);
+          } catch (e) {
+            if (v === epoch) {
+              put("gemState", e.message);
+              $("gemSwitch").disabled = false;
+            }
+          }
+        };
+      }
+      function clearDesk() {
+        $("leadTools").hidden = true;
+        $("leadSearch").value = "";
+        $("kind").value = "all";
+        $("gem").hidden = true;
+        put("gemReport", "");
+        lastFeed = "";
+        $("offers").replaceChildren();
+        put("summary", "Sign in to see leads and draft introductions.");
+        $("unlockDesk").hidden = false;
+      }
+      $("unlockDesk").onclick = () => login();
+      async function discovery() {
+        if (!token) {
+          clearDesk();
+          return;
+        }
+        const ver = epoch,
+          auth = token;
+        try {
+          const res = await fetch("/api/daycrew/desk", {
+            headers: { Authorization: "Bearer " + auth },
+            cache: "no-store",
+            signal: AbortSignal.timeout(10000),
+          });
+          if (ver !== epoch || auth !== token) return;
+          if (res.status === 401) {
+            lock();
+            return;
+          }
+          if (!res.ok) throw Error();
+          let d = await res.json();
+          if (ver !== epoch || auth !== token) return;
+          $("unlockDesk").hidden = true;
+          showGem(d.gemini);
+          put(
+            "summary",
+            "Morgan · " +
+              d.state +
+              (d.checked ? " " + date(d.checked * 1000) : "") +
+              " · " +
+              d.jobs.length +
+              " remote jobs · " +
+              d.review.length +
+              " Bounty reviews",
+          );
+          const signature = JSON.stringify([d.jobs, d.review]);
+          if (lastFeed === signature) return;
+          let box = $("offers");
+          box.hidden = false;
+          const saved = new Map(
+            Array.from(box.querySelectorAll("details")).map((el) => [
+              el.querySelector("a")?.href || el.querySelector("summary").textContent,
+              { open: el.open, text: el.querySelector("textarea")?.value },
+            ]),
+          );
+          box.replaceChildren();
+          for (let j of d.jobs) {
+            let card = entry(box, "details", ""),
+              head = entry(card, "summary", j.title + " · " + j.company);
+            head.style.color = "#78f4da";
+            entry(
+              card,
+              "p",
+              j.reason +
+                (j.tools.length ? " · Check software requirements for " + j.tools.join(", ") : ""),
+            );
+            card.dataset.kind = "job";
+            entry(card, "aside", "Expires " + date(j.expires * 1000));
+            let link = entry(card, "a", "View job and apply ↗");
+            link.href = j.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            entry(card, "aside", "Introduction draft · edit before use");
+            let draft = entry(card, "textarea", "");
+            draft.rows = 6;
+            draft.setAttribute("aria-label", "Introduction for " + j.title);
+            draft.value =
+              "Hello " +
+              j.company +
+              " team, I’m interested in your " +
+              j.title +
+              " opening. I bring about 16 years of residential and commercial painting experience, including crew leadership, scope review and pricing jobs. I can help flag prep requirements, access issues and finish details that affect labor and materials. I’m based in Indiana. Would you consider a field-experienced candidate transitioning to remote estimating support?";
+            let copy = entry(card, "button", "Copy introduction");
+            copy.onclick = async () => {
+              try {
+                await navigator.clipboard.writeText(draft.value);
+                copy.textContent = "Copied";
+              } catch {
+                draft.select();
+                copy.textContent = "Select and copy";
+              }
+            };
+          }
+
+          for (let j of d.review) {
+            let el = entry(box, "details", "");
+            el.dataset.kind = "review";
+            entry(el, "summary", "$" + j.price + " guide · " + j.title);
+            entry(el, "aside", "Scope unclear · Review only");
+            entry(el, "p", j.brief);
+            entry(
+              el,
+              "p",
+              "At the guide price, allow at most " +
+                j.minutes +
+                " minutes including checks, before fees.",
+            );
+            entry(el, "p", j.issues.join(" · "));
+            entry(el, "aside", "Acceptance criteria · " + j.criteria);
+          }
+          for (const el of box.querySelectorAll("details")) {
+            const old = saved.get(
+              el.querySelector("a")?.href || el.querySelector("summary").textContent,
+            );
+            if (old) {
+              el.open = old.open;
+              if (old.text != null && el.querySelector("textarea"))
+                el.querySelector("textarea").value = old.text;
+            }
+          }
+          $("leadTools").hidden = false;
+          filterLeads();
+          lastFeed = signature;
+        } catch {
+          if (ver === epoch && auth === token) {
+            $("leadTools").hidden = true;
+            $("offers").hidden = true;
+            lastFeed = "";
+            put("summary", "Opportunity desk unavailable. Tap Refresh to retry.");
+          }
+        }
+      }
+      function focusLink(note) {
+        if (note[1] === "Check the bid worker") return ["/watchdog", "Check worker"];
+        if (note[1] === "Review pending hires") return ["/ops", "View hires"];
+        if (note[1] === "Review assigned work") return ["/bounty#work", "Open work packets"];
+        if (note[1] === "Review queued bids") return ["/bounty#readyQueueCard", "Review queue"];
+        if (note[1] === "No new bids on the latest scan") return ["#leads", "Explore leads"];
+        return ["#pipeline", "View pipeline"];
+      }
+      async function refresh() {
+        if (loading) return;
+        loading = true;
+        const feed = discovery();
+        $("refresh").disabled = true;
+        try {
+          let responses = await Promise.allSettled(
+            [
+              "status",
+              "bounty/status",
+              "taskops/status",
+              "ops/supervisor",
+              "command-center/summary",
+              "watchdog",
+              "/health",
+              "owner/bootstrap",
+            ].map((p) => api(p)),
+          );
+          let [s, b, t, o, c, watch, health, owner] = responses.map((x) => x.value || {}),
+            a = b.agent || b,
+            q = b.work_queue || {},
+            m = t.status || t,
+            v = o.supervisor || o,
+            scan = a.bid_scan || {};
+          controls = s.controls || {};
+          let details = Object.entries(scan.skipped || {})
+            .map(([why, n]) => n + " · " + why)
+            .join("\n");
+          let titles = (t.tasks || [])
+            .filter((x) => Array.isArray(x.blockers) && !x.blockers.length)
+            .slice(0, 5)
+            .map((x) => x.title || x.name)
+            .filter(Boolean);
+          let jobs = (q.assignments || [])
+            .filter((x) => !["completed", "cancelled"].includes(x.status))
+            .slice(0, 4)
+            .map((x) => [x.title, x.status, ...(x.review_flags || [])].join(" · "));
+          const verified =
+            v.state === "online" && fresh(v.last_check) && Number.isFinite(v.payouts_succeeded_cents);
+          put("seen", num(a.tasks_seen));
+          put("jobs", fresh(q.last_sync) ? num(q.active_assignments) : "—");
+          put("paid", verified ? cash(v.payouts_succeeded_cents) : "—");
+          pipeline(c, b, a, q, v, verified, scan);
+          updateActivity(v);
+          const lc = b.list_counts,
+            canShow =
+              fresh(a.last_scan) &&
+              a.state === "online" &&
+              Number.isInteger(lc?.unbid_active) &&
+              Number.isInteger(lc?.listed);
+          put("openCount", canShow ? lc.unbid_active : "—");
+          put("listAge", canShow ? "Of " + lc.listed + " listed" : "Listings unverified");
+          put(
+            "listSummary",
+            canShow
+              ? lc.unbid_active +
+                  " open without bids · " +
+                  num(lc.already_bid) +
+                  " already bid · " +
+                  num(lc.expired) +
+                  " expired. Counts cover the listed sample. Eligibility still needs review."
+              : "Current listing breakdown unavailable.",
+          );
+          let reasons = Object.entries(m.blocker_counts || {})
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([k, n]) => n + " · " + k);
+          let scoutSummary = [
+            "Taskmarket · " +
+              num(m.open_count) +
+              " open · " +
+              num(m.eligible_candidates) +
+              " without recorded blockers",
+            ...reasons,
+            ...(m.eligible_candidates
+              ? titles
+              : ["See Opportunity Desk for separate remote job leads."]),
+          ].join("\n");
+          records = [
+            {
+              state: m.state,
+              interval: m.next_scan_seconds,
+              at: m.last_scan,
+              summary: scoutSummary,
+              data: { state: m.state, last_scan: m.last_scan, titles, blockers: reasons },
+            },
+            {
+              state: a.state,
+              at: a.last_scan,
+              summary:
+                "Latest scan · " +
+                num(scan.eligible_count) +
+                " eligible · " +
+                num(scan.placed) +
+                " new bids\n" +
+                details,
+              data: { state: a.state, last_scan: a.last_scan, bids: a.bids_placed, scan },
+            },
+            {
+              state: v.state,
+              at: v.last_check,
+              summary:
+                "Hires detected · " +
+                num(v.new_hires_detected) +
+                "\nCompleted · " +
+                num(v.completed_count) +
+                "\nQueue sync · " +
+                date(q.last_sync) +
+                "\n" +
+                jobs.join("\n") +
+                (verified ? "" : "\nPayouts unverified."),
+              data: {
+                last_check: v.last_check,
+                hires: v.new_hires_detected,
+                completed: v.completed_count,
+                payouts_cents: verified ? v.payouts_succeeded_cents : null,
+                jobs,
+                queue_sync: q.last_sync,
+              },
+            },
+            ...team.slice(3).map(([n, role, id]) => {
+              let screen = s.status?.local_screen,
+                check = screen?.role_checks?.[id];
+              return {
+                state: check
+                  ? s.status.state === "paused"
+                    ? "Local checks · AI paused"
+                    : "Local checks"
+                  : s.status?.state,
+                at: screen?.as_of,
+                summary: [
+                  check || "No local check recorded.",
+                  s.status?.current_task || "",
+                  "Simulation only",
+                ].join("\n"),
+                data: { check, at: screen?.as_of },
+              };
+            }),
+          ];
+          let note;
+          if (verified && v.pending_hire_count > 0)
+            note = [
+              2,
+              "Review pending hires",
+              v.pending_hire_count + " pending. Check buyer requirements and deadlines.",
+            ];
+          else if (q.active_assignments > 0 && fresh(q.last_sync))
+            note = [
+              2,
+              "Review assigned work",
+              jobs.join("\n") || "Open the assignment desk to check deadlines.",
+            ];
+          else if (!fresh(q.last_sync) || !Number.isFinite(q.active_assignments))
+            note = [
+              2,
+              "Verify the job queue",
+              "The assignment count is missing or older than 15 minutes.",
+            ];
+          else if (
+            !fresh(a.last_scan) ||
+            a.state !== "online" ||
+            a.error ||
+            controls["bounty-bidder"]?.enabled === false
+          )
+            note = [
+              1,
+              "Check the bid worker",
+              "Review its status before relying on the recorded totals.",
+            ];
+          else if (!verified)
+            note = [
+              2,
+              "Verify payout records",
+              "The supervisor has no recent payout check. Review its status.",
+            ];
+          else if (c.ready_queue?.blocked > 0 || c.ready_queue?.stale > 0 || c.ready_queue?.error > 0)
+            note = [
+              1,
+              "Review queued bids",
+              "Check blocked, stale or failed items before approving more work.",
+            ];
+          else if (scan.halt_reason) note = [1, "Bidding on hold", scan.halt_reason];
+          else if (scan.placed === 0)
+            note = [
+              1,
+              "No new bids on the latest scan",
+              num(scan.eligible_count) +
+                " eligible out of " +
+                num(scan.candidate_count) +
+                " checked. See Pipeline for skip reasons.",
+            ];
+          else
+            note = [
+              1,
+              "Review bid activity",
+              "Latest scan · " + num(scan.placed) + " bids placed. Only assigned jobs count as work.",
+            ];
+          const action = focusLink(note);
+          $("next").href = action[0];
+          put("next", action[1]);
+          let workerLines = (s.watchdog?.workers || []).map(
+            (w) =>
+              w.worker.replaceAll("_", " ") + " · " + w.health + " · " + (w.detail || "").slice(0, 145),
+          );
+          let director = s.runtime?.api_rate_limit_until;
+          let guidance =
+            q.active_assignments > 0
+              ? "Review assigned work first."
+              : scan.placed === 0 && scan.eligible_count > 0
+                ? "Check existing bids before expanding scope. Review the separate remote leads while waiting."
+                : "Review the latest screening decisions.";
+          put(
+            "diagnosis",
+            [
+              "Local review · " + guidance,
+              "",
+              ...workerLines,
+              ...(o.team || []).slice(3).map((x) => x.role + " · " + x.state),
+              "Research director · " +
+                (Date.parse(director) > Date.now()
+                  ? "AI on hold until " + date(director)
+                  : s.research_director?.latest_attempt?.event || "No run yet"),
+            ].join("\n"),
+          );
+          focus = note[0];
+          put("focus", note[1]);
+          put("reason", note[2]);
+          put("review", "Open " + team[focus][0] + "’s desk");
+          const missing = serviceBoard(watch, s, health, owner, responses);
+          let failures = missing.length;
+          $("sync").classList.toggle(
+            "ok",
+            !failures && verified && fresh(q.last_sync) && fresh(a.last_scan),
+          );
+          put(
+            "sync",
+            (failures
+              ? failures === namesForApi.length
+                ? "Offline · "
+                : failures + " checks failed · "
+              : "Checked ") + new Date().toLocaleTimeString(),
+          );
+          render();
+        } catch {
+          $("sync").classList.remove("ok");
+          for (const id of ["paid", "value", "bids", "jobs", "seen"]) put(id, "—");
+          updateActivity({});
+          put("openCount", "—");
+          put("listAge", "Listings unverified");
+          put("listSummary", "Unavailable");
+          put("proof", "Unverified");
+          put("sync", "Could not update. Data may be stale.");
+          serviceBoard({}, {}, {}, {}, []);
+          for (const id of [
+            "ledger",
+            "payments",
+            "assignments",
+            "bars",
+            "ready",
+            "attempts",
+            "paymentTime",
+            "scanTime",
+          ])
+            put(id, "Unavailable");
+          recent = null;
+          controls = {};
+          records = [];
+          render();
+          put("focus", "Refresh required");
+          put("reason", "Data format unavailable.");
+        } finally {
+          await feed;
+          loading = false;
+          $("refresh").disabled = false;
+        }
+      }
+      $("refresh").onclick = refresh;
+      $("review").onclick = () => choose(focus);
+      function lock() {
+        epoch++;
+        put("notice", "");
+        $("briefOutput").replaceChildren();
+        clearDesk();
+        token = "";
+        try {
+          localStorage.removeItem(tokenKey);
+        } catch {}
+        threads = team.map(() => []);
+        drafts = team.map(() => "");
+        $("question").value = "";
+        showLog();
+        render();
+      }
+      function login() {
+        put("error", "");
+        $("login").showModal();
+      }
+      $("lock").onclick = () => (token ? lock() : login());
+      $("cancel").onclick = () => $("login").close();
+      $("login").onclose = () => {
+        $("password").value = "";
+      };
+      $("auth").onsubmit = async (e) => {
+        e.preventDefault();
+        let btn = e.submitter;
+        btn.disabled = true;
+        try {
+          let d = await api("owner/login", { password: $("password").value });
+          if (!$("login").open) return;
+          token = d.token;
+          $("login").close();
+          put("notice", "Unlocked for this page.");
+          render();
+          discovery();
+        } catch (err) {
+          put("error", err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      $("change").onclick = async () => {
+        let [name, , id] = team[current],
+          command = (controls[id]?.enabled ? "pause " : "resume ") + name;
+        if (
+          !confirm(
+            "Confirm " +
+              command +
+              "? This changes the live worker using existing permissions. An in-progress cycle may finish.",
+          )
+        )
+          return;
+        busy = true;
+        render();
+        try {
+          let r = await api("office/commands", { command, confirm_change: true });
+          put("notice", r.message);
+          await refresh();
+        } catch (e) {
+          put("notice", e.message + " Check status before retrying.");
+        } finally {
+          busy = false;
+          render();
+        }
+      };
+      $("ask").onclick = () => {
+        if (!$("question").value || confirm("Replace your draft?"))
+          $("question").value = team[current][3];
+        $("question").focus();
+      };
+      $("provider").onchange = () => {
+        put(
+          "privacy",
+          $("provider").value === "openai"
+            ? "Metered. Sends recent OpenAI chat, goal and desk snapshot to OpenAI."
+            : "Sends this question and activity counts to OpenRouter and its selected provider. Each free question stands alone.",
+        );
+      };
+      $("chat").onsubmit = async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        if (!token) return login();
+        let i = current,
+          msg = $("question").value.trim(),
+          version = epoch;
+        if (!msg) return;
+        busy = true;
+        render();
+        put("notice", "");
+        let provider = $("provider").value;
+        try {
+          let r = await api("office/chat", {
+            provider,
+            agent_id: team[i][2],
+            message: msg,
+            history: threads[i].filter((x) => x.provider === "openai").slice(-6),
+            context:
+              provider === "openrouter"
+                ? {
+                    status: state(i),
+                    bounty_tasks: $("seen").textContent,
+                    bounty_bids: $("bids").textContent,
+                    active_jobs: $("jobs").textContent,
+                    payout_records: $("paid").textContent,
+                    screening: i === 1 ? records[i]?.data?.scan?.skipped : undefined,
+                    local_check: i >= 3 ? records[i]?.data?.check : undefined,
+                    taskmarket_blockers: i === 0 ? records[i]?.data?.blockers : undefined,
+                  }
+                : { goal: $("mission").textContent, source: records[i]?.data || {}, status: state(i) },
+          });
+          if (version !== epoch) return;
+          threads[i].push(
+            { provider, role: "user", content: msg },
+            {
+              provider,
+              role: "assistant",
+              content: (provider === "openrouter" ? "OpenRouter Free" : "OpenAI") + " · " + r.answer,
+            },
+          );
+          if (current === i) {
+            if ($("question").value.trim() === msg) $("question").value = "";
+            showLog();
+          } else {
+            if (drafts[i].trim() === msg) drafts[i] = "";
+            put("notice", "Reply ready from " + team[i][0]);
+          }
+        } catch (err) {
+          put("notice", team[i][0] + ": " + err.message);
+        } finally {
+          busy = false;
+          render();
+        }
+      };
+      $("edit").onclick = () => {
+        $("company").value = $("title").textContent;
+        $("goal").value = $("mission").textContent;
+        $("settings").showModal();
+      };
+      $("back").onclick = () => $("settings").close();
+      $("custom").onsubmit = (e) => {
+        e.preventDefault();
+        let n = $("company").value.trim(),
+          g = $("goal").value.trim();
+        if (!n || !g) return;
+        put("title", n);
+        put("mission", g);
+        try {
+          localStorage.setItem("dc.name", n);
+          localStorage.setItem("dc.goal", g);
+        } catch {
+          alert("Settings last only until reload.");
+        }
+        $("settings").close();
+      };
+      if (get("dc.name")) put("title", get("dc.name"));
+      if (get("dc.goal")) put("mission", get("dc.goal"));
+      if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+      render();
+      refresh();
+      setInterval(() => {
+        if (!document.hidden) refresh();
+      }, 60000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) refresh();
+      });
+    </script>
+  </body>
+</html>

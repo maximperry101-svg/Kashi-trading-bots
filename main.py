@@ -782,7 +782,7 @@ refresh();setInterval(refresh,10000);
 </script></body></html>"""
 
 
-@app.get("/command",response_class=HTMLResponse)
+@app.get("/operations",response_class=HTMLResponse)
 def business_command_center():
  return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -800,7 +800,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 .scroll{overflow-x:auto}.statusline{margin-top:6px}.section{margin:14px 0}
 </style></head><body>
 <div class="top"><div><div class="label">Operations overview</div><h1>Business Command Center</h1><div class="sub">One place to see what is running, what needs attention, and what has actually paid.</div></div><div><span class="pill" id="updated">Connecting…</span></div></div>
-<div class="actions"><button id="refresh">Refresh now</button><a class="pill" href="/bounty">Bounty work</a><a class="pill" href="/tasks">Taskmarket scout</a><a class="pill" href="/ops">Assignment supervisor</a><a class="pill" href="https://railway.com/project/7cd892f4-f823-4202-bb5c-141afe9a395b" target="_blank" rel="noopener">Research bot runs in Railway ↗</a></div>
+<div class="actions"><a class="pill" href="/daycrew">Command Center</a><button id="refresh">Refresh now</button><a class="pill" href="/bounty">Bounty work</a><a class="pill" href="/tasks">Taskmarket scout</a><a class="pill" href="/ops">Assignment supervisor</a><a class="pill" href="https://railway.com/project/7cd892f4-f823-4202-bb5c-141afe9a395b" target="_blank" rel="noopener">Research bot runs in Railway ↗</a></div>
 <div class="grid">
  <div class="card"><div class="label">Confirmed payouts</div><div class="metric" id="paid">$0.00</div><div class="small">Only successful payout records count here.</div></div>
  <div class="card"><div class="label">Bounty bids placed</div><div class="metric" id="bids">—</div><div class="small" id="bidnote">Loading bid activity…</div></div>
