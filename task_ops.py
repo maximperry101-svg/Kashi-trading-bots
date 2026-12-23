@@ -298,13 +298,17 @@ async def scan_taskmarket() -> dict:
         seen = utcnow()
         saved = 0
         eligible = 0
+        reasons = {}
         for task in collected.values():
             item = _classify(task)
             # Apply the same strict status/expiry gate used by the live status
             # endpoint. Malformed expiry values must never become bid candidates.
             if not _is_current_open_task(item.get("status"), item.get("expires_at")):
                 continue
-            eligible += 1
+            if not item["blockers"]:
+                eligible += 1
+            for reason in set(item["blockers"]):
+                reasons[reason] = reasons.get(reason,0)+1
             conn.execute(
                 """INSERT INTO task_opportunities (
                     task_id, reference_code, title, reward_usd, total_reward_usd,
@@ -346,7 +350,7 @@ async def scan_taskmarket() -> dict:
             "state": "online",
             "last_scan": seen,
             "tasks_seen": len(collected),
-            "eligible_candidates": eligible,
+            "eligible_candidates": eligible, "open_count": saved, "blocker_counts": reasons,
             "error": None,
         })
         return {"ok": True, "tasks_seen": len(collected), "saved": saved, "eligible_candidates": eligible, "last_scan": seen}
@@ -377,17 +381,19 @@ def task_status(limit: int = 30) -> dict:
     totals = conn.execute(
         "SELECT COUNT(*) AS n, COALESCE(MAX(last_seen_at),'') AS last_scan FROM task_opportunities"
     ).fetchone()
+    latest = conn.execute("SELECT value FROM task_scout_state WHERE key='last_scan'").fetchone()
     conn.close()
 
     # Only listings observed in the latest successful scan are current; older open rows
     # may have been delisted upstream and remain in SQLite for audit.
-    latest_scan = totals["last_scan"] or ""
+    latest_scan = latest["value"] if latest else (totals["last_scan"] or "")
     current_rows = [
         row for row in rows
         if row["last_seen_at"] == latest_scan
         and _is_current_open_task(row["status"], row["expires_at"])
     ]
     snapshot_seen_count = sum(1 for row in rows if row["last_seen_at"] == latest_scan)
+    current_rows.sort(key=lambda row: row["blockers_json"] not in ("[]",None))
     tasks = []
     for row in current_rows[:max(1, min(100, limit))]:
         item = dict(row)
