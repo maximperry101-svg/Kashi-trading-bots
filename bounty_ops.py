@@ -1315,6 +1315,36 @@ async def bounty_worker():
             await asyncio.sleep(60)
 
 
+# Statuses in bounty_bid_attempts that mean a bid exists or blocks a new one
+# (matches the manual-bid and ready-queue duplicate guards, plus screened-bid "blocked").
+BID_HOLDING_STATUSES = ("active", "pending", "manual_pending", "stale", "blocked",
+                        "submitted", "accepted", "claiming", "in_progress", "hired")
+
+
+def _bounty_is_expired(value, now_utc=None) -> bool:
+    """True only when expires_at parses and is <= now (UTC). Empty/unparseable -> False."""
+    if value in (None, ""):
+        return False
+    now_utc = now_utc or datetime.now(timezone.utc)
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            n = float(value)
+            if n > 10_000_000_000:
+                n /= 1000
+            exp = datetime.fromtimestamp(n, tz=timezone.utc)
+        else:
+            import re as _re_exp
+            text = str(value).strip()
+            if _re_exp.fullmatch(r"\d+(\.\d+)?", text):
+                return _bounty_is_expired(float(text), now_utc)
+            exp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+        return exp <= now_utc
+    except (TypeError, ValueError, OSError, OverflowError):
+        return False
+
+
 def bounty_status(limit: int = 50) -> dict:
     conn = _db()
     rows = conn.execute(
@@ -1330,7 +1360,21 @@ def bounty_status(limit: int = 50) -> dict:
         """SELECT bounty_id,title,payout_cents,estimated_minutes,status,bid_id,attempted_at,error
         FROM bounty_bid_attempts ORDER BY attempted_at DESC LIMIT 10"""
     ).fetchall()
+    # Full bid map (no LIMIT) so every recorded bid is recognised, not only the 10 most recent.
+    # bounty_bid_attempts.bounty_id is the PRIMARY KEY, so there is at most one row per Bounty;
+    # if that ever changes, a bid-holding status wins over a non-holding one.
+    bid_status_by_id: dict[str, str] = {}
+    try:
+        for r in conn.execute("SELECT bounty_id, status FROM bounty_bid_attempts").fetchall():
+            key = str(r["bounty_id"])
+            st = str(r["status"] or "")
+            prev = bid_status_by_id.get(key)
+            if prev is None or (prev not in BID_HOLDING_STATUSES and st in BID_HOLDING_STATUSES):
+                bid_status_by_id[key] = st
+    except sqlite3.OperationalError:
+        pass
     conn.close()
+    now_utc = datetime.now(timezone.utc)
     items = []
     for row in rows:
         item = dict(row)
@@ -1344,9 +1388,24 @@ def bounty_status(limit: int = 50) -> dict:
             else "review if capacity allows" if item["score"] >= 50
             else "low priority"
         )
+        bid_status = bid_status_by_id.get(str(item.get("bounty_id")))
+        item["bid_status"] = bid_status
+        item["has_bid"] = bid_status in BID_HOLDING_STATUSES
+        item["is_expired"] = _bounty_is_expired(item.get("expires_at"), now_utc)
+        item["is_biddable"] = not item["has_bid"] and not item["is_expired"]
         items.append(item)
+    # Mutually exclusive buckets: expired first, then already bid, then unbid & open.
+    list_counts = {
+        "open_saved": int(total),
+        "listed": len(items),
+        "unbid_active": sum(1 for i in items if i["is_biddable"]),
+        "already_bid": sum(1 for i in items if i["has_bid"] and not i["is_expired"]),
+        "expired": sum(1 for i in items if i["is_expired"]),
+        "already_bid_total": sum(1 for i in items if i["has_bid"]),
+    }
     return {
         "agent": {k: v for k, v in state.items() if k not in ("readiness", "claim_url")},
+        "list_counts": list_counts,
         "readiness": state.get("readiness"),
         "bid_scan": state.get("bid_scan"),
         "bid_history": [dict(x) for x in attempts],
@@ -1550,6 +1609,8 @@ input,textarea,select{max-width:100%;box-sizing:border-box}
 <div class="card"><div id="summary">Connecting to Bounty…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p><div id="claim"></div></div>
 <div class="card" id="manualBidCard"><h2>Owner-reviewed manual bid (up to $250)</h2>
 <p class="muted">Automatic bidding stays capped at <strong>$100</strong> per bid. Manual bids you review yourself may be up to <strong>$250</strong>. Nothing is bid on page load or during a scan: a manual bid is sent only when you click the button below, sign in as owner, and confirm your review.</p>
+<label style="display:block"><input id="showAllBounties" type="checkbox"> Show already-bid &amp; expired</label>
+<p id="bountyListCounts" class="muted">Unbid &amp; open: — | Already bid: — | Expired: —</p>
 <label>Open Bounty <select id="mbSelect"><option value="">— choose a saved open Bounty or enter an ID —</option></select></label><br>
 <label>Bounty ID <input id="mbId" type="text" maxlength="128" autocomplete="off"></label>
 <label>Bid amount (USD) <input id="mbAmount" type="number" min="0.01" max="250" step="0.01"></label><br>
@@ -1571,7 +1632,7 @@ input,textarea,select{max-width:100%;box-sizing:border-box}
 <label style="display:block"><input id="rqReady" type="checkbox"> The deliverable is built and checked, and I approve this bid note and amount.</label>
 <p><button id="rqAdd" type="button">Queue ready bid</button></p></details></div>
 <div class="card"><h2>Accepted assignments</h2><p class="muted">Tracks work actually hired to this agent. Read-only; no submissions are sent automatically.</p><div id="work"></div></div>
-<div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<div class="card"><h2>Open paid work</h2><p id="openWorkFilterNote" class="muted">Showing only unbid, unexpired Bounties. Tick “Show already-bid &amp; expired” above to see the rest.</p><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
 <li>The agent discovers and evaluates Bounties every 2 minutes.</li>
 <li>It may automatically bid on tightly screened, short tasks only: maximum $100 per bid, 2 per scan, 6 per hour, and at least $15/hour estimated.</li>
@@ -1682,21 +1743,54 @@ async function refresh(){
    }
    workBox.append(item);
   }
-  mbBounties={};const mbSel=document.getElementById('mbSelect');const mbPrev=mbSel.value;mbSel.replaceChildren();const mbOpt=document.createElement('option');mbOpt.value='';mbOpt.textContent='— choose a saved open Bounty or enter an ID —';mbSel.append(mbOpt);
-  const body=document.getElementById('rows');body.replaceChildren();
-  for(const b of d.bounties||[]){
-   const tr=el('tr');   mbBounties[b.bounty_id]=b;const mbO=document.createElement('option');mbO.value=b.bounty_id;mbO.textContent=b.title+' ('+(b.budget_or_payout_usd===null?'no guide':'$'+Number(b.budget_or_payout_usd).toFixed(2))+')';mbSel.append(mbO);
-tr.append(el('td',String(b.score)));
-   const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
-   tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
-   tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
-   const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
-  }
-  if(mbPrev&&mbBounties[mbPrev])mbSel.value=mbPrev;
-  if(!(d.bounties||[]).length)body.append(el('tr','No open Bounties saved yet. The scanner will refresh automatically.'));
+  lastBountyData=d;renderBountyLists();
  }catch(e){document.getElementById('summary').textContent='Dashboard error: '+e;}
 }
 let mbBounties={};
+let lastBountyData=null;
+function bountyIsBiddable(b){
+ if(typeof b.is_biddable==='boolean')return b.is_biddable;
+ return !b.has_bid&&!b.is_expired;
+}
+function bountyBadgeText(b){
+ const parts=[];
+ if(b.has_bid)parts.push('Already bid'+(b.bid_status?' ('+b.bid_status+')':''));
+ if(b.is_expired)parts.push('Expired');
+ return parts.join(' · ');
+}
+function renderBountyLists(){
+ const d=lastBountyData;if(!d)return;
+ const all=d.bounties||[];
+ const showAll=document.getElementById('showAllBounties').checked;
+ const unbid=all.filter(bountyIsBiddable).length;
+ const expired=all.filter(b=>!!b.is_expired).length;
+ const bid=all.filter(b=>!!b.has_bid&&!b.is_expired).length;
+ const lc=d.list_counts||{};
+ document.getElementById('bountyListCounts').textContent='Unbid & open: '+(lc.unbid_active??unbid)+' | Already bid: '+(lc.already_bid??bid)+' | Expired: '+(lc.expired??expired)+(showAll?' (showing all saved open Bounties)':' (hiding already-bid and expired)');
+ mbBounties={};const mbSel=document.getElementById('mbSelect');const mbPrev=mbSel.value;mbSel.replaceChildren();const mbOpt=document.createElement('option');mbOpt.value='';mbOpt.textContent='— choose a saved open Bounty or enter an ID —';mbSel.append(mbOpt);
+ const body=document.getElementById('rows');body.replaceChildren();
+ let shown=0;
+ for(const b of all){
+  const biddable=bountyIsBiddable(b);
+  if(!biddable&&!showAll)continue;
+  shown++;
+  const tr=el('tr');mbBounties[b.bounty_id]=b;
+  const mbO=document.createElement('option');mbO.value=b.bounty_id;
+  mbO.textContent=(biddable?'':'['+(b.has_bid?'Already bid':'Expired')+'] ')+b.title+' ('+(b.budget_or_payout_usd===null?'no guide':'$'+Number(b.budget_or_payout_usd).toFixed(2))+')';
+  if(!biddable)mbO.disabled=true;
+  mbSel.append(mbO);
+  tr.append(el('td',String(b.score)));
+  const td=el('td');td.append(el('strong',b.title));
+  if(!biddable){const badge=el('span',' '+bountyBadgeText(b));badge.className='badge';badge.style.cssText='display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:12px;font-weight:700;background:'+(b.has_bid?'#3b5bdb':'#7a4b1d')+';color:#fff';td.append(badge);}
+  td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',(b.description||'').slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
+  tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
+  tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
+  const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
+ }
+ if(mbPrev&&mbBounties[mbPrev]&&bountyIsBiddable(mbBounties[mbPrev]))mbSel.value=mbPrev;else mbSel.value='';
+ if(!shown){const tr=el('tr');const td=el('td',all.length?'No unbid, unexpired Bounties right now. Tick “Show already-bid & expired” to see the rest.':'No open Bounties saved yet. The scanner will refresh automatically.');td.colSpan=5;tr.append(td);body.append(tr);}
+}
+document.getElementById('showAllBounties').addEventListener('change',renderBountyLists);
 async function placeManualBid(){
  const btn=document.getElementById('mbSubmit'),st=document.getElementById('mbStatus');
  const id=document.getElementById('mbId').value.trim();const amount=document.getElementById('mbAmount').value.trim();
