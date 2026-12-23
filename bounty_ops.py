@@ -745,6 +745,10 @@ async def scan_bounties() -> dict:
             # Existing customers take priority, including when bidding fails.
             work_sync = await _sync_accepted_work(client, key)
             state["work_queue_sync"] = work_sync
+            try:
+                await _process_ready_bid_queue(client, key, list(collected.values()))
+            except Exception as exc:
+                _ready_queue_state["halt_reason"] = "Ready-bid queue error: " + type(exc).__name__
             await _place_screened_bids(client, key, list(collected.values()))
             readiness = agent_info.get("readiness") or {}
             payouts = agent_info.get("payouts") or {}
@@ -1536,6 +1540,9 @@ body{font:15px system-ui;max-width:1150px;margin:24px auto;padding:0 14px;backgr
 button{padding:10px 14px;border:0;border-radius:7px;background:#80b7ff;color:#10151d;font-weight:700}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;border-bottom:1px solid #344254;vertical-align:top}
 small,.muted{color:#aab8c8}a{color:#80b7ff}
+#mbSelect{max-width:100%;width:100%;box-sizing:border-box}
+input,textarea,select{max-width:100%;box-sizing:border-box}
+#rqTable td{overflow-wrap:anywhere}
 </style></head><body>
 <h1>TaskOps Worker — Bounty</h1>
 <p><a href="/tasks">← Taskmarket scout</a> · <a href="/">Main operations dashboard</a></p>
@@ -1549,6 +1556,19 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <label style="display:block"><input id="mbReviewed" type="checkbox"> I reviewed this Bounty, its acceptance criteria, and this bid amount.</label>
 <label style="display:block"><input id="mbEvidence" type="checkbox"> Research-list tasks only: I checked that I can deliver source-linked evidence for every entry.</label>
 <p><button id="mbSubmit" type="button">Place owner-reviewed manual bid</button> <span id="mbStatus" class="muted"></span></p></div>
+<div class="card" id="readyQueueCard"><h2>Ready-to-Bid Queue</h2>
+<p class="muted">Owner-approved bids for deliverables that are already built. The worker submits a queued bid only when auto-bidding is on, the listing version is unchanged, no earlier bid exists, the safety caps allow it, and all four reviewers pass on the live listing: Avery (fit), Blake (rules &amp; window), Cameron (pricing &amp; lowball guard) and Devon (proof &amp; deliverable). Automatic bids stay capped at <strong>$100</strong>. Adding or removing a queued item never contacts trybounty.ai.</p>
+<div id="rqCounts" class="muted">Loading queue counts…</div>
+<p><button id="rqLoad" type="button">Owner: load queue details</button> <span id="rqStatus" class="muted"></span></p>
+<div style="overflow-x:auto"><table id="rqTable" hidden><thead><tr><th>Bounty</th><th>Bid</th><th>Status</th><th>QA</th><th>Updated</th><th></th></tr></thead><tbody id="rqRows"></tbody></table></div>
+<details><summary>Owner: queue a ready bid</summary>
+<label>Bounty ID <input id="rqId" type="text" maxlength="128" autocomplete="off"></label>
+<label>Reviewed version <input id="rqVersion" type="number" min="1" step="1" style="width:6em"></label>
+<label>Bid amount (USD) <input id="rqAmount" type="number" min="5" max="100" step="0.01" style="width:7em"></label><br>
+<label>Bid note <textarea id="rqNote" rows="3" maxlength="1500" style="width:100%"></textarea></label>
+<label>Deliverable summary <textarea id="rqSummary" rows="2" maxlength="1000" style="width:100%"></textarea></label>
+<label style="display:block"><input id="rqReady" type="checkbox"> The deliverable is built and checked, and I approve this bid note and amount.</label>
+<p><button id="rqAdd" type="button">Queue ready bid</button></p></details></div>
 <div class="card"><h2>Accepted assignments</h2><p class="muted">Tracks work actually hired to this agent. Read-only; no submissions are sent automatically.</p><div id="work"></div></div>
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
@@ -1703,6 +1723,52 @@ async function placeManualBid(){
  btn.disabled=false;
 }
 document.getElementById('mbSubmit').addEventListener('click',placeManualBid);
+async function rqCounts(){
+ try{const r=await fetch('/api/command-center/summary');const d=await r.json();const q=d.ready_queue||{};
+ document.getElementById('rqCounts').textContent=['queued','blocked','stale','active','error'].map(k=>k+': '+(q[k]||0)).join(' · ')+(q.last_run_at?' · last run '+new Date(q.last_run_at).toLocaleString():'')+(q.halt_reason?' · '+q.halt_reason:'');
+ }catch(e){document.getElementById('rqCounts').textContent='Queue counts unavailable.';}
+}
+rqCounts();
+function rqMsg(t){document.getElementById('rqStatus').textContent=t;}
+async function rqApi(path,method,body){
+ await ownerAuth();
+ const opt={method:method,headers:{'Authorization':'Bearer '+ownerToken,'Content-Type':'application/json'}};
+ if(body)opt.body=JSON.stringify(body);
+ const r=await fetch(path,opt);const d=await r.json().catch(()=>({}));
+ if(!r.ok){if(r.status===401){ownerToken='';localStorage.removeItem('ai_hq_owner_token');}const x=d.detail;throw new Error(typeof x==='string'?x:(x&&x.message?x.message+((x.reasons||[]).length?' '+x.reasons.join(' '):''):'Request failed ('+r.status+')'));}
+ return d;
+}
+async function rqLoad(){
+ rqMsg('Loading…');
+ try{
+  const d=await rqApi('/api/bounty/ready-queue','GET');
+  const tb=document.getElementById('rqRows');tb.replaceChildren();
+  for(const it of d.items||[]){
+   const tr=el('tr');
+   tr.append(el('td',(it.title||'')+' ('+it.bounty_id+', v'+(it.bounty_version??'?')+')'));
+   tr.append(el('td',it.payout_usd===null?'—':'$'+Number(it.payout_usd).toFixed(2)));
+   tr.append(el('td',it.status+(it.error?' — '+it.error:'')));
+   const qa=it.qa||{};const parts=['avery_fit','blake_rules','cameron_pricing','devon_proof'].map(k=>k.split('_')[0]+': '+(qa[k]?(qa[k].passed?'pass':'fail'):'—'));
+   const qtd=el('td',parts.join(', '));if((qa.reasons||[]).length)qtd.append(el('div',qa.reasons.join(' ')));tr.append(qtd);
+   tr.append(el('td',it.updated_at?new Date(it.updated_at).toLocaleString():''));
+   const act=el('td','');
+   if(it.status!=='active'){const b=el('button','Remove');b.type='button';b.onclick=async()=>{if(!window.confirm('Remove queued ready bid for '+it.bounty_id+'?'))return;try{await rqApi('/api/bounty/ready-queue/'+encodeURIComponent(it.bounty_id),'DELETE');await rqLoad();await rqCounts();}catch(e){rqMsg('Not removed: '+e.message);}};act.append(b);}
+   tr.append(act);tb.append(tr);
+  }
+  document.getElementById('rqTable').hidden=false;rqMsg((d.items||[]).length?'':'Queue is empty.');
+ }catch(e){rqMsg('Not loaded: '+e.message);}
+}
+document.getElementById('rqLoad').addEventListener('click',rqLoad);
+document.getElementById('rqAdd').addEventListener('click',async()=>{
+ rqMsg('');
+ const id=document.getElementById('rqId').value.trim();const v=document.getElementById('rqVersion').value.trim();const amt=document.getElementById('rqAmount').value.trim();
+ if(!id||!v||!amt){rqMsg('Enter the Bounty ID, reviewed version, and bid amount.');return;}
+ if(!document.getElementById('rqReady').checked){rqMsg('Confirm the deliverable is ready and you approve the bid.');return;}
+ try{
+  await rqApi('/api/bounty/ready-queue','POST',{bounty_id:id,bounty_version:Number(v),amount_usd:amt,note:document.getElementById('rqNote').value,deliverable_summary:document.getElementById('rqSummary').value,deliverable_ready:true});
+  rqMsg('Queued. It will be submitted only when the worker live checks pass.');await rqLoad();await rqCounts();
+ }catch(e){rqMsg('Not queued: '+e.message);}
+});
 document.getElementById('mbSelect').addEventListener('change',(e)=>{const b=mbBounties[e.target.value];if(!b)return;document.getElementById('mbId').value=b.bounty_id;if(b.budget_or_payout_usd!==null&&b.budget_or_payout_usd!==undefined&&Number(b.budget_or_payout_usd)<=250)document.getElementById('mbAmount').value=Number(b.budget_or_payout_usd).toFixed(2);});
 document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
 refresh();setInterval(refresh,15000);
@@ -2807,5 +2873,378 @@ def api_command_center_summary():
                        "manual_bids_require_owner_review": True},
         "spend": _cc_spend(),
         "local_packages": _cc_packages(),
+        "ready_queue": ready_queue_counts(),
         "mode": "read-only summary; no scans, bids, submissions, or spending are triggered",
     }
+
+
+# ---------------------------------------------------------------------------
+# Ready-to-Bid Queue: owner-approved, pre-built deliverables that the worker may
+# bid on automatically (still capped at MAX_AUTO_BID_CENTS = $100) after the four
+# rule-based QA reviewers in ready_bid_qa pass against the live listing.
+# Enqueue/remove are owner-only and never contact trybounty.ai.
+# ---------------------------------------------------------------------------
+import ready_bid_qa
+
+READY_QUEUE_STATUSES = ("queued", "blocked", "stale", "active", "error")
+READY_QUEUE_DUPLICATE_STATUSES = ("active", "pending", "manual_pending", "stale", "blocked")
+_ready_queue_state: dict[str, Any] = {"last_run_at": None, "halt_reason": None, "attempted": 0, "placed": 0}
+_ready_queue_lock = asyncio.Lock()
+
+
+def _ensure_ready_queue_schema(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS ready_bid_queue (
+        bounty_id TEXT PRIMARY KEY,
+        bounty_version INTEGER,
+        title TEXT,
+        payout_cents INTEGER,
+        note TEXT,
+        deliverable_summary TEXT,
+        deliverable_ready INTEGER,
+        status TEXT,
+        qa_json TEXT,
+        bid_id TEXT,
+        error TEXT,
+        created_at TEXT,
+        updated_at TEXT,
+        submitted_at TEXT
+    )""")
+
+
+def _ready_queue_db():
+    conn = _db()
+    _ensure_ready_queue_schema(conn)
+    return conn
+
+
+def _ready_queue_saved_listing(bounty_id: str) -> dict | None:
+    """Latest saved listing snapshot from the read-only scanner (no network)."""
+    try:
+        conn = _db()
+        row = conn.execute("SELECT bounty_json FROM bounty_opportunities WHERE bounty_id=?", (bounty_id,)).fetchone()
+        conn.close()
+        data = json.loads(row["bounty_json"]) if row and row["bounty_json"] else None
+        return data if isinstance(data, dict) and data else None
+    except Exception:
+        return None
+
+
+def _ready_queue_update(bounty_id: str, status: str, *, qa: dict | None = None, error: str | None = None,
+                        bid_id: str | None = None, submitted: bool = False) -> None:
+    conn = _ready_queue_db()
+    now = utcnow()
+    conn.execute(
+        """UPDATE ready_bid_queue SET status=?, qa_json=COALESCE(?, qa_json), error=?, bid_id=COALESCE(?, bid_id),
+           updated_at=?, submitted_at=CASE WHEN ? THEN ? ELSE submitted_at END WHERE bounty_id=?""",
+        (status, json.dumps(qa) if qa is not None else None, error, bid_id, now, 1 if submitted else 0, now, bounty_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def ready_queue_counts() -> dict:
+    """Read-only status counts; never creates tables and never returns notes."""
+    out: dict[str, Any] = {s: 0 for s in READY_QUEUE_STATUSES}
+    out.update({"total": 0, "last_run_at": _ready_queue_state.get("last_run_at"),
+                "halt_reason": _ready_queue_state.get("halt_reason"),
+                "qa_agents": [dict(a) for a in ready_bid_qa.QA_AGENTS],
+                "max_bid_usd": MAX_AUTO_BID_CENTS / 100})
+    try:
+        conn = _cc_connect()
+        if conn is None:
+            return out
+        try:
+            rows = conn.execute("SELECT status, COUNT(*) AS n FROM ready_bid_queue GROUP BY status").fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        conn.close()
+        for r in rows:
+            key = str(r["status"] or "unknown")
+            out[key] = int(r["n"])
+            out["total"] += int(r["n"])
+    except Exception as exc:
+        out["error_reading"] = type(exc).__name__
+    return out
+
+
+def _ready_queue_parse_payout(body: dict) -> int:
+    if "payout_cents" in body and body.get("payout_cents") is not None:
+        value = body.get("payout_cents")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise HTTPException(400, "payout_cents must be a whole number of cents.")
+        return value
+    if "amount_usd" in body and body.get("amount_usd") is not None:
+        value = body.get("amount_usd")
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise HTTPException(400, "amount_usd must be a number.")
+        try:
+            amount = _Decimal(str(value).strip().lstrip("$"))
+        except (_InvalidOperation, ValueError):
+            raise HTTPException(400, "amount_usd must be a number.")
+        if not amount.is_finite() or amount * 100 != (amount * 100).to_integral_value():
+            raise HTTPException(400, "amount_usd must be finite with at most two decimal places.")
+        return int(amount * 100)
+    raise HTTPException(400, "payout_cents (or amount_usd) is required.")
+
+
+def _ready_queue_public_item(row) -> dict:
+    item = dict(row)
+    item["deliverable_ready"] = bool(item.get("deliverable_ready"))
+    try:
+        item["qa"] = json.loads(item.pop("qa_json") or "null")
+    except Exception:
+        item["qa"] = None
+        item.pop("qa_json", None)
+    item["payout_usd"] = round(int(item["payout_cents"]) / 100, 2) if item.get("payout_cents") is not None else None
+    return item
+
+
+@router.get("/api/bounty/ready-queue")
+def api_ready_queue_list(request: Request):
+    """Owner-only listing (includes bid notes). Public counts live in /api/command-center/summary."""
+    require_owner(request)
+    conn = _ready_queue_db()
+    rows = conn.execute("SELECT * FROM ready_bid_queue ORDER BY created_at ASC").fetchall()
+    conn.close()
+    return {"items": [_ready_queue_public_item(r) for r in rows], "counts": ready_queue_counts()}
+
+
+@router.post("/api/bounty/ready-queue")
+async def api_ready_queue_enqueue(request: Request):
+    """Owner-only enqueue/upsert. Runs the 4-agent QA preview locally; never contacts trybounty.ai."""
+    require_owner(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "A JSON body is required.")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "A JSON object body is required.")
+    bounty_id = body.get("bounty_id")
+    if not isinstance(bounty_id, str) or not _re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bounty_id.strip()):
+        raise HTTPException(400, "bounty_id is required and must contain only letters, digits, '_' or '-'.")
+    bounty_id = bounty_id.strip()
+    version = body.get("bounty_version")
+    if isinstance(version, str) and version.strip().isdigit():
+        version = int(version)
+    if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
+        raise HTTPException(400, "bounty_version must be a positive integer (the reviewed listing version).")
+    payout = _ready_queue_parse_payout(body)
+    note = body.get("note")
+    if not isinstance(note, str):
+        raise HTTPException(400, "note is required.")
+    summary = body.get("deliverable_summary")
+    if summary is not None and not isinstance(summary, str):
+        raise HTTPException(400, "deliverable_summary must be text.")
+    ready = body.get("deliverable_ready")
+    if ready is not None and not isinstance(ready, bool):
+        raise HTTPException(400, "deliverable_ready must be true or false.")
+
+    listing = body.get("listing")
+    if listing is not None and not isinstance(listing, dict):
+        raise HTTPException(400, "listing must be an object when supplied.")
+    if not listing:
+        listing = _ready_queue_saved_listing(bounty_id)
+    if not listing:
+        raise HTTPException(409, "No saved listing snapshot for this Bounty; wait for a scan or supply listing.")
+
+    entry = {"bounty_id": bounty_id, "bounty_version": version, "payout_cents": payout, "note": note.strip(),
+             "deliverable_summary": (summary or "").strip(), "deliverable_ready": ready is True,
+             "estimated_prep_minutes": body.get("estimated_prep_minutes")}
+    qa = ready_bid_qa.evaluate_ready_bid(entry, listing, max_auto_bid_cents=MAX_AUTO_BID_CENTS)
+    if not qa["passed"]:
+        raise HTTPException(422, {"message": "Ready-bid QA rejected this entry; nothing was queued.",
+                                  "reasons": qa["reasons"], "qa": qa})
+
+    async with _ready_queue_lock:
+        conn = _ready_queue_db()
+        existing = conn.execute("SELECT status, created_at FROM ready_bid_queue WHERE bounty_id=?", (bounty_id,)).fetchone()
+        attempt = conn.execute("SELECT status FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)).fetchone()
+        if existing and existing["status"] == "active":
+            conn.close()
+            raise HTTPException(409, "This queued bid is already active; it cannot be replaced.")
+        if attempt and str(attempt["status"]) in READY_QUEUE_DUPLICATE_STATUSES:
+            conn.close()
+            raise HTTPException(409, "A bid is already recorded for this Bounty; duplicate bids are blocked.")
+        now = utcnow()
+        created = existing["created_at"] if existing and existing["created_at"] else now
+        conn.execute(
+            """INSERT OR REPLACE INTO ready_bid_queue
+            (bounty_id,bounty_version,title,payout_cents,note,deliverable_summary,deliverable_ready,status,qa_json,
+             bid_id,error,created_at,updated_at,submitted_at)
+            VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,NULL)""",
+            (bounty_id, version, str(listing.get("title") or body.get("title") or "")[:300], payout,
+             entry["note"], entry["deliverable_summary"], 1, "queued", json.dumps(qa), created, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM ready_bid_queue WHERE bounty_id=?", (bounty_id,)).fetchone()
+        conn.close()
+    return {"ok": True, "item": _ready_queue_public_item(row), "qa": qa,
+            "note": "Queued locally only. The worker submits it only when auto-bidding is enabled and live QA passes."}
+
+
+@router.delete("/api/bounty/ready-queue/{bounty_id}")
+def api_ready_queue_delete(bounty_id: str, request: Request):
+    require_owner(request)
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bounty_id or ""):
+        raise HTTPException(400, "Invalid bounty_id.")
+    conn = _ready_queue_db()
+    row = conn.execute("SELECT status FROM ready_bid_queue WHERE bounty_id=?", (bounty_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404, "Queued item not found.")
+    if row["status"] == "active":
+        conn.close()
+        raise HTTPException(409, "Active bids cannot be removed from the queue record.")
+    conn.execute("DELETE FROM ready_bid_queue WHERE bounty_id=?", (bounty_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "removed": bounty_id}
+
+
+async def _process_ready_bid_queue(client: httpx.AsyncClient, key: str, bounties: list[dict]) -> dict:
+    """Submit owner-queued ready bids that pass live 4-agent QA, within all auto-bid limits."""
+    run = {"last_run_at": utcnow(), "halt_reason": None, "attempted": 0, "placed": 0, "decisions": []}
+
+    def finish() -> dict:
+        _ready_queue_state.update({k: run[k] for k in ("last_run_at", "halt_reason", "attempted", "placed")})
+        return run
+
+    owner_settings = get_agent_settings("bounty-bidder")
+    if not owner_settings.get("enabled") or not owner_settings.get("auto_bid"):
+        run["halt_reason"] = "Auto-bidding is disabled in owner controls."
+        return finish()
+    if not AUTO_BID_ENABLED:
+        run["halt_reason"] = "Auto-bidding is disabled by configuration."
+        return finish()
+
+    conn = _ready_queue_db()
+    items = [dict(r) for r in conn.execute(
+        "SELECT * FROM ready_bid_queue WHERE status IN ('queued','error') ORDER BY created_at ASC").fetchall()]
+    cutoff_hour = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 3600, tz=timezone.utc).isoformat()
+    hourly_count = conn.execute("SELECT COUNT(*) FROM bounty_bid_attempts WHERE attempted_at >= ?", (cutoff_hour,)).fetchone()[0]
+    pending_count = conn.execute("SELECT COUNT(*) FROM bounty_bid_attempts WHERE status='active'").fetchone()[0]
+    conn.close()
+    if not items:
+        return finish()
+    if pending_count >= MAX_PENDING_AUTO_BIDS:
+        run["halt_reason"] = f"Pending-bid safety cap reached ({pending_count}/{MAX_PENDING_AUTO_BIDS})."
+        return finish()
+    if hourly_count >= MAX_AUTO_BIDS_PER_HOUR:
+        run["halt_reason"] = "Hourly bid safety limit reached."
+        return finish()
+
+    placed = 0
+    terminal_codes = ("PAYOUTS_NOT_READY", "CLAIM_REQUIRED", "AGENT_NOT_READY", "ACCOUNT_SUSPENDED", "PERMISSION_DENIED")
+    for item in items:
+        if (placed >= MAX_AUTO_BIDS_PER_SCAN or hourly_count + placed >= MAX_AUTO_BIDS_PER_HOUR
+                or pending_count + placed >= MAX_PENDING_AUTO_BIDS):
+            run["halt_reason"] = "Per-scan, hourly, or pending bid safety limit reached."
+            break
+        bounty_id = str(item["bounty_id"])
+        title = str(item.get("title") or bounty_id)
+
+        conn = _ready_queue_db()
+        existing = conn.execute("SELECT status FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)).fetchone()
+        conn.close()
+        if existing and not (item["status"] == "error" and str(existing["status"]) == "error"):
+            _ready_queue_update(bounty_id, "blocked",
+                                error=f"Skipped: a bid attempt already exists for this Bounty (status {existing['status']}).")
+            run["decisions"].append({"title": title, "outcome": "skipped", "reason": "duplicate bid attempt"})
+            continue
+
+        version = item.get("bounty_version")
+        if not isinstance(version, int) or version <= 0:
+            _ready_queue_update(bounty_id, "blocked", error="Queued item has no reviewed bounty_version.")
+            continue
+
+        try:
+            detail = await client.get(API_BASE + "/v1/agent/bounties/" + bounty_id,
+                                      headers={"Authorization": "Bearer " + key})
+            if detail.status_code == 404:
+                _ready_queue_update(bounty_id, "blocked", error="Bounty not found on live re-read.")
+                continue
+            detail.raise_for_status()
+            detail_json = detail.json()
+            current = detail_json.get("bounty", detail_json) if isinstance(detail_json, dict) else None
+            if not isinstance(current, dict) or not current:
+                raise ValueError("Unexpected Bounty detail response.")
+        except Exception as exc:
+            _ready_queue_update(bounty_id, "error", error="Live re-read failed: " + type(exc).__name__)
+            run["decisions"].append({"title": title, "outcome": "error", "reason": "live re-read failed"})
+            continue
+
+        if int(current.get("version") or 0) != version:
+            _ready_queue_update(bounty_id, "stale",
+                                error=f"Listing version changed (queued {version}, live {current.get('version')}); re-review required.")
+            run["decisions"].append({"title": title, "outcome": "stale", "reason": "version mismatch"})
+            continue
+
+        entry = dict(item)
+        entry["deliverable_ready"] = bool(item.get("deliverable_ready"))
+        qa = ready_bid_qa.evaluate_ready_bid(entry, current, max_auto_bid_cents=MAX_AUTO_BID_CENTS)
+        if not qa["passed"]:
+            _ready_queue_update(bounty_id, "blocked", qa=qa, error="; ".join(qa["reasons"])[:1000])
+            run["decisions"].append({"title": title, "outcome": "blocked", "reason": "live QA failed"})
+            continue
+
+        payout = int(item["payout_cents"])
+        note = str(item.get("note") or "")
+        payload = {
+            "payout_cents": payout,
+            "note": note,
+            "expected_version": version,
+            "idempotency_key": f"taskops-ready-bid:{bounty_id}:{version}:{payout}",
+        }
+        run["attempted"] += 1
+        try:
+            response = await client.post(
+                API_BASE + f"/v1/agent/bounties/{bounty_id}/bid",
+                headers={"Authorization": "Bearer " + key},
+                json=payload,
+            )
+            response.raise_for_status()
+            bid = response.json().get("bid", {}) or {}
+            bid_status = str(bid.get("status") or "active")
+            conn = _ready_queue_db()
+            conn.execute(
+                """INSERT OR REPLACE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,NULL)""",
+                (bounty_id, version, str(current.get("title") or title)[:300], payout,
+                 ready_bid_qa.DEFAULT_READY_PREP_MINUTES, bid_status, bid.get("id"), note, utcnow()),
+            )
+            conn.commit()
+            conn.close()
+            _ready_queue_update(bounty_id, "active" if bid_status in ("active", "pending") else bid_status,
+                                qa=qa, error=None, bid_id=bid.get("id"), submitted=True)
+            placed += 1
+            run["placed"] += 1
+            state["last_bid_at"] = utcnow()
+            run["decisions"].append({"title": title, "outcome": "placed", "reason": f"Ready bid placed at ${payout / 100:.2f}."})
+        except Exception as exc:
+            error_message = str(exc)[:400]
+            error_code = None
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+                try:
+                    err = exc.response.json().get("error", {})
+                    error_code = err.get("code")
+                    error_message = f"HTTP {exc.response.status_code} {error_code or ''}: {err.get('message') or ''}".strip()
+                except Exception:
+                    error_message = f"HTTP {exc.response.status_code}"
+            blocked = error_code in terminal_codes
+            conn = _ready_queue_db()
+            conn.execute(
+                """INSERT OR REPLACE INTO bounty_bid_attempts
+                (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (bounty_id, version, title[:300], payout, None, "blocked" if blocked else "error", None, note,
+                 utcnow(), error_message),
+            )
+            conn.commit()
+            conn.close()
+            _ready_queue_update(bounty_id, "blocked" if blocked else "error", qa=qa, error=error_message[:1000])
+            run["decisions"].append({"title": title, "outcome": "blocked" if blocked else "error", "reason": error_message})
+            if blocked or "429" in error_message:
+                run["halt_reason"] = error_message
+                break
+    return finish()
