@@ -1540,6 +1540,15 @@ small,.muted{color:#aab8c8}a{color:#80b7ff}
 <h1>TaskOps Worker — Bounty</h1>
 <p><a href="/tasks">← Taskmarket scout</a> · <a href="/">Main operations dashboard</a></p>
 <div class="card"><div id="summary">Connecting to Bounty…</div><p><button id="scan">Scan now</button> <span id="scanmsg" class="muted"></span></p><div id="claim"></div></div>
+<div class="card" id="manualBidCard"><h2>Owner-reviewed manual bid (up to $250)</h2>
+<p class="muted">Automatic bidding stays capped at <strong>$100</strong> per bid. Manual bids you review yourself may be up to <strong>$250</strong>. Nothing is bid on page load or during a scan: a manual bid is sent only when you click the button below, sign in as owner, and confirm your review.</p>
+<label>Open Bounty <select id="mbSelect"><option value="">— choose a saved open Bounty or enter an ID —</option></select></label><br>
+<label>Bounty ID <input id="mbId" type="text" maxlength="128" autocomplete="off"></label>
+<label>Bid amount (USD) <input id="mbAmount" type="number" min="0.01" max="250" step="0.01"></label><br>
+<label>Bid note (optional) <textarea id="mbNote" rows="2" maxlength="1500" style="width:100%"></textarea></label>
+<label style="display:block"><input id="mbReviewed" type="checkbox"> I reviewed this Bounty, its acceptance criteria, and this bid amount.</label>
+<label style="display:block"><input id="mbEvidence" type="checkbox"> Research-list tasks only: I checked that I can deliver source-linked evidence for every entry.</label>
+<p><button id="mbSubmit" type="button">Place owner-reviewed manual bid</button> <span id="mbStatus" class="muted"></span></p></div>
 <div class="card"><h2>Accepted assignments</h2><p class="muted">Tracks work actually hired to this agent. Read-only; no submissions are sent automatically.</p><div id="work"></div></div>
 <div class="card"><h2>Open paid work</h2><div style="overflow-x:auto"><table><thead><tr><th>Score</th><th>Opportunity</th><th>Budget / payout guide</th><th>Delivery</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="card"><h2>Safety and operating status</h2><ul>
@@ -1652,17 +1661,49 @@ async function refresh(){
    }
    workBox.append(item);
   }
+  mbBounties={};const mbSel=document.getElementById('mbSelect');const mbPrev=mbSel.value;mbSel.replaceChildren();const mbOpt=document.createElement('option');mbOpt.value='';mbOpt.textContent='— choose a saved open Bounty or enter an ID —';mbSel.append(mbOpt);
   const body=document.getElementById('rows');body.replaceChildren();
   for(const b of d.bounties||[]){
-   const tr=el('tr');tr.append(el('td',String(b.score)));
+   const tr=el('tr');   mbBounties[b.bounty_id]=b;const mbO=document.createElement('option');mbO.value=b.bounty_id;mbO.textContent=b.title+' ('+(b.budget_or_payout_usd===null?'no guide':'$'+Number(b.budget_or_payout_usd).toFixed(2))+')';mbSel.append(mbO);
+tr.append(el('td',String(b.score)));
    const td=el('td');td.append(el('strong',b.title));td.append(el('br'));td.append(el('small',b.category+' · '+b.flow+' · v'+b.version));td.append(el('p',b.description.slice(0,550)));td.append(el('small','Verification: '+(b.verification||'Not specified').slice(0,350)));tr.append(td);
    tr.append(el('td',b.budget_or_payout_usd===null?'Not published':'$'+Number(b.budget_or_payout_usd).toFixed(2)+' '+(b.payout_cents===null?'budget guide':'payout')));
    tr.append(el('td',b.delivery_window_ms?Math.round(b.delivery_window_ms/3600000)+' hours':'Not specified'));
    const assess=el('td');assess.append(el('strong',b.recommendation||'Review'));assess.append(el('p',b.rationale));for(const x of b.blockers||[]){assess.append(el('small',x));assess.append(el('br'));}tr.append(assess);body.append(tr);
   }
+  if(mbPrev&&mbBounties[mbPrev])mbSel.value=mbPrev;
   if(!(d.bounties||[]).length)body.append(el('tr','No open Bounties saved yet. The scanner will refresh automatically.'));
  }catch(e){document.getElementById('summary').textContent='Dashboard error: '+e;}
 }
+let mbBounties={};
+async function placeManualBid(){
+ const btn=document.getElementById('mbSubmit'),st=document.getElementById('mbStatus');
+ const id=document.getElementById('mbId').value.trim();const amount=document.getElementById('mbAmount').value.trim();
+ const reviewed=document.getElementById('mbReviewed').checked,evidence=document.getElementById('mbEvidence').checked;
+ st.textContent='';
+ if(!id){st.textContent='Enter a Bounty ID.';return;}
+ const n=Number(amount);
+ if(!amount||!Number.isFinite(n)||n<=0||n>250){st.textContent='Enter a bid amount greater than $0 and at most $250.';return;}
+ if(!reviewed){st.textContent='Tick the owner review checkbox before placing a manual bid.';return;}
+ if(!window.confirm('Place a manual bid of $'+n.toFixed(2)+' on Bounty '+id+'? This sends a bid to trybounty.ai.'))return;
+ btn.disabled=true;st.textContent='Authorizing…';
+ try{
+  await ownerAuth();
+  const b=mbBounties[id];
+  const body={bounty_id:id,amount_usd:amount,owner_reviewed:true,evidence_confirmed:evidence};
+  const note=document.getElementById('mbNote').value.trim();if(note)body.note=note;
+  if(b&&b.version)body.expected_version=b.version;
+  const response=await fetch('/api/bounty/bids/manual',{method:'POST',headers:{'Authorization':'Bearer '+ownerToken,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok){if(response.status===401){ownerToken='';localStorage.removeItem('ai_hq_owner_token');}const d=data.detail;throw new Error(typeof d==='string'?d:(d&&d.message)||('Request failed ('+response.status+')'));}
+  st.textContent='Manual bid placed: $'+Number(data.amount_usd).toFixed(2)+' ('+(data.status||'active')+').';
+  document.getElementById('mbReviewed').checked=false;document.getElementById('mbEvidence').checked=false;
+  await refresh();
+ }catch(e){st.textContent='Not bid: '+e.message;}
+ btn.disabled=false;
+}
+document.getElementById('mbSubmit').addEventListener('click',placeManualBid);
+document.getElementById('mbSelect').addEventListener('change',(e)=>{const b=mbBounties[e.target.value];if(!b)return;document.getElementById('mbId').value=b.bounty_id;if(b.budget_or_payout_usd!==null&&b.budget_or_payout_usd!==undefined&&Number(b.budget_or_payout_usd)<=250)document.getElementById('mbAmount').value=Number(b.budget_or_payout_usd).toFixed(2);});
 document.getElementById('scan').addEventListener('click',async()=>{const m=document.getElementById('scanmsg');m.textContent='Scanning…';try{await fetch('/api/bounty/scan',{method:'POST'});await refresh();m.textContent='Scan complete.';}catch(e){m.textContent='Scan failed: '+e;}});
 refresh();setInterval(refresh,15000);
 </script></body></html>"""
@@ -2416,3 +2457,355 @@ async def api_put_bounty_research_list_draft(bounty_id: str, request: Request):
             "owner_reviewed": (packet.get("owner_review") or {}).get("reviewed") is True,
             "submission_blockers": remaining,
             "authority": "Saved for owner review only; nothing was submitted."}
+
+
+# ---------------------------------------------------------------------------
+# Owner-reviewed MANUAL bids up to $250.
+# Automatic bidding stays capped at MAX_AUTO_BID_CENTS ($100). A manual bid is
+# sent only after owner session auth, an explicit owner review confirmation,
+# and (for research_list tasks) an explicit evidence check confirmation.
+# Nothing here runs on page load, on scan, or from any background worker.
+# ---------------------------------------------------------------------------
+import math as _math
+import re as _re
+from decimal import Decimal as _Decimal, InvalidOperation as _InvalidOperation
+
+MAX_MANUAL_BID_CENTS = 25000
+MANUAL_BID_ACTIVE_STATUSES = ("active", "pending", "manual_pending", "stale")
+_manual_bid_lock = asyncio.Lock()
+
+
+def _parse_manual_amount_cents(value: Any) -> int:
+    message = "amount_usd must be a finite number greater than $0 and at most $250."
+    if value is None or isinstance(value, bool):
+        raise HTTPException(400, "amount_usd is required. " + message)
+    if isinstance(value, str):
+        value = value.strip().lstrip("$")
+        if not value:
+            raise HTTPException(400, "amount_usd is required. " + message)
+    if not isinstance(value, (int, float, str)):
+        raise HTTPException(400, message)
+    try:
+        amount = _Decimal(str(value))
+    except (_InvalidOperation, ValueError):
+        raise HTTPException(400, message)
+    if not amount.is_finite():
+        raise HTTPException(400, message)
+    if amount <= 0:
+        raise HTTPException(400, "amount_usd must be greater than $0.")
+    cents = amount * 100
+    if cents != cents.to_integral_value():
+        raise HTTPException(400, "amount_usd may have at most two decimal places.")
+    if cents > MAX_MANUAL_BID_CENTS:
+        raise HTTPException(400, "Manual reviewed bids are capped at $250.00; automatic bids stay capped at $100.00.")
+    return int(cents)
+
+
+def _manual_bid_task_type(bounty: dict, bounty_id: str) -> str:
+    """Best-effort task type for a (possibly not yet hired) Bounty."""
+    try:
+        conn = _db()
+        _ensure_work_queue_schema(conn)
+        row = conn.execute("SELECT work_packet_json FROM bounty_work_queue WHERE bounty_id=?", (bounty_id,)).fetchone()
+        conn.close()
+        packet = json.loads(row["work_packet_json"] or "null") if row else None
+        if isinstance(packet, dict) and packet.get("task_type"):
+            return str(packet["task_type"])
+    except Exception:
+        pass
+    title = str(bounty.get("title") or "")
+    description = str(bounty.get("description") or "")
+    verification = bounty.get("verification") or ""
+    if isinstance(verification, (list, tuple)):
+        verification = "\n".join(str(x) for x in verification)
+    combined = (title + " " + description + " " + str(verification)).lower()
+    if "premium pen sales package" in title.lower():
+        return "premium_pen_sales_package"
+    if "audit" in title.lower() and "agent profile" in title.lower():
+        return "profile_sample_audit"
+    if any(term in combined for term in ("one concise outreach email", "draft one email", "write one email")):
+        return "single_email_draft"
+    minutes, _reason = _quick_task_estimate({"title": title, "description": description, "verification": str(verification)})
+    if minutes is not None:
+        return "research_list"
+    if _re.search(r"\b(find|compile|list|research)\b", combined) and _re.search(
+        r"\b\d{1,2}\s+(?:(?:distinct|unique|small|local|public|qualified|potential)\s+){0,3}(?:brands?|businesses|companies|organizations|agencies|entries|leads)\b",
+        combined,
+    ):
+        return "research_list"
+    return "manual_scope_review"
+
+
+def _manual_bid_existing(bounty_id: str):
+    conn = _db()
+    row = conn.execute(
+        "SELECT status, payout_cents, bid_id, attempted_at FROM bounty_bid_attempts WHERE bounty_id=?", (bounty_id,)
+    ).fetchone()
+    conn.close()
+    return row
+
+
+def _manual_bid_record(bounty_id: str, version: int, title: str, cents: int, status: str,
+                       bid_id: str | None, note: str, error: str | None) -> None:
+    conn = _db()
+    conn.execute(
+        """INSERT OR REPLACE INTO bounty_bid_attempts
+        (bounty_id,bounty_version,title,payout_cents,estimated_minutes,status,bid_id,note,attempted_at,error)
+        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        (bounty_id, version, title[:300], cents, None, status, bid_id, note, utcnow(), error),
+    )
+    conn.commit()
+    conn.close()
+
+
+@router.post("/api/bounty/bids/manual")
+async def api_manual_bid(request: Request):
+    """Place one owner-reviewed manual bid (> $0 and <= $250) on an open bid-flow Bounty."""
+    require_owner(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "A JSON body is required: bounty_id, amount_usd, owner_reviewed=true.")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "A JSON object body is required.")
+    bounty_id = body.get("bounty_id")
+    if not isinstance(bounty_id, str) or not bounty_id.strip():
+        raise HTTPException(400, "bounty_id is required.")
+    bounty_id = bounty_id.strip()
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bounty_id):
+        raise HTTPException(400, "bounty_id contains unsupported characters.")
+    if "amount_usd" not in body:
+        raise HTTPException(400, "amount_usd is required (greater than $0 and at most $250).")
+    cents = _parse_manual_amount_cents(body.get("amount_usd"))
+    if body.get("owner_reviewed") is not True:
+        raise HTTPException(400, "Owner review confirmation is required: tick the review checkbox (owner_reviewed=true).")
+    note_in = body.get("note")
+    if note_in is not None and (not isinstance(note_in, str) or len(note_in) > 1500):
+        raise HTTPException(400, "note must be text of at most 1500 characters.")
+
+    creds = _read_json(AGENT_FILE)
+    if not creds or not creds.get("api_key"):
+        raise HTTPException(503, "Bounty agent credentials are unavailable.")
+    key = creds["api_key"]
+
+    async with _manual_bid_lock:
+        existing = _manual_bid_existing(bounty_id)
+        if existing and str(existing["status"]) in MANUAL_BID_ACTIVE_STATUSES:
+            raise HTTPException(409, "A bid is already active or in progress for this Bounty; duplicate bids are blocked.")
+        if existing and str(existing["status"]) == "blocked":
+            raise HTTPException(409, "Bidding on this Bounty is blocked pending operator action.")
+
+        try:
+            async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "TaskOps-Owner-Manual-Bid/1.0"}) as client:
+                detail = await client.get(API_BASE + "/v1/agent/bounties/" + bounty_id,
+                                          headers={"Authorization": "Bearer " + key})
+                if detail.status_code == 404:
+                    raise HTTPException(404, "Bounty not found on trybounty.ai.")
+                detail.raise_for_status()
+                detail_json = detail.json()
+                current = detail_json.get("bounty", detail_json) if isinstance(detail_json, dict) else {}
+                if not isinstance(current, dict):
+                    raise HTTPException(502, "Unexpected Bounty detail response.")
+                if current.get("status") != "open" or current.get("flow") != "bid":
+                    raise HTTPException(409, "This Bounty is not open for bids.")
+                if str(current.get("currency") or "usd").lower() != "usd":
+                    raise HTTPException(409, "Only USD Bounties can be bid on.")
+                version = int(current.get("version") or 0)
+                if version <= 0:
+                    raise HTTPException(409, "Bounty version is unavailable; refresh and try again.")
+                expected = body.get("expected_version")
+                if expected is not None:
+                    if isinstance(expected, bool) or not isinstance(expected, (int, str)) or not str(expected).strip().isdigit():
+                        raise HTTPException(400, "expected_version must be a positive integer.")
+                    if int(expected) != version:
+                        raise HTTPException(409, "Bounty terms changed since review; reload and review again.")
+
+                task_type = _manual_bid_task_type(current, bounty_id)
+                if task_type in RESEARCH_LIST_TASK_TYPES and body.get("evidence_confirmed") is not True:
+                    raise HTTPException(400, "This is a research-list task: confirm the evidence check "
+                                             "(evidence_confirmed=true) after verifying you can deliver source-linked entries.")
+
+                note = (note_in or "").strip() or _bid_note(current)
+                payload = {
+                    "payout_cents": cents,
+                    "note": note,
+                    "expected_version": version,
+                    "idempotency_key": f"taskops-manual-bid:{bounty_id}:{version}:{cents}",
+                }
+                title = str(current.get("title") or "")
+                _manual_bid_record(bounty_id, version, title, cents, "manual_pending", None, note, None)
+                try:
+                    response = await client.post(
+                        API_BASE + f"/v1/agent/bounties/{bounty_id}/bid",
+                        headers={"Authorization": "Bearer " + key},
+                        json=payload,
+                    )
+                    response.raise_for_status()
+                    bid = response.json().get("bid", {}) or {}
+                except Exception as exc:
+                    message = str(exc)[:300]
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+                        try:
+                            err = exc.response.json().get("error", {})
+                            message = f"HTTP {exc.response.status_code} {err.get('code') or ''}: {err.get('message') or ''}".strip()
+                        except Exception:
+                            message = f"HTTP {exc.response.status_code}"
+                    _manual_bid_record(bounty_id, version, title, cents, "error", None, note, message)
+                    raise HTTPException(502, "Manual bid was not placed: " + message)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(502, "Could not verify the Bounty before bidding: " + type(exc).__name__)
+
+        bid_status = str(bid.get("status") or "active")
+        _manual_bid_record(bounty_id, version, title, cents, bid_status, bid.get("id"), note, None)
+    return {
+        "ok": True, "bounty_id": bounty_id, "bid_id": bid.get("id"), "status": bid_status,
+        "amount_usd": round(cents / 100, 2), "task_type": task_type,
+        "limits": {"auto_bid_max_usd": MAX_AUTO_BID_CENTS / 100, "manual_bid_max_usd": MAX_MANUAL_BID_CENTS / 100},
+        "authority": "Placed only after owner login and explicit owner review confirmation.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Read-only command-center summary. GET only; never scans, bids, or mutates.
+# ---------------------------------------------------------------------------
+COMMAND_CENTER_SPEND_CAP_USD = 5.0
+
+
+def _cc_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _cc_connect():
+    """Open the existing database read-only; never creates files, tables, or directories."""
+    if not os.path.isfile(DB):
+        return None
+    conn = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _cc_bids() -> dict:
+    out = {"active_count": 0, "active_total_usd": 0.0, "by_status": {}}
+    try:
+        conn = _cc_connect()
+        if conn is None:
+            return out
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n, COALESCE(SUM(payout_cents),0) AS cents FROM bounty_bid_attempts GROUP BY status"
+        ).fetchall()
+        conn.close()
+        for r in rows:
+            out["by_status"][str(r["status"])] = int(r["n"])
+            if str(r["status"]) == "active":
+                out["active_count"] = int(r["n"])
+                out["active_total_usd"] = round(int(r["cents"] or 0) / 100, 2)
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+    return out
+
+
+def _cc_assignments() -> dict:
+    out = {"active_assignments": 0, "total_assignments_seen": 0}
+    try:
+        conn = _cc_connect()
+        if conn is not None:
+            try:
+                out["total_assignments_seen"] = int(conn.execute("SELECT COUNT(*) FROM bounty_work_queue").fetchone()[0] or 0)
+                out["active_assignments"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM bounty_work_queue WHERE status IN ('claimed','submitted','reviewing','rejected','disputed')"
+                ).fetchone()[0] or 0)
+            except sqlite3.OperationalError:
+                pass
+            conn.close()
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+    try:
+        import ops_supervisor
+        out["earned_usd"] = round(int(ops_supervisor.state.get("payouts_succeeded_cents") or 0) / 100, 2)
+        out["payouts_pending_usd"] = round(int(ops_supervisor.state.get("payouts_pending_cents") or 0) / 100, 2)
+        out["payouts_held_usd"] = round(int(ops_supervisor.state.get("payouts_held_cents") or 0) / 100, 2)
+    except Exception:
+        out["earned_usd"] = None
+    return out
+
+
+def _cc_spend() -> dict:
+    spent = 0.0
+    try:
+        conn = _cc_connect()
+        if conn is not None:
+            try:
+                spent = float(conn.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0] or 0)
+            except sqlite3.OperationalError:
+                spent = 0.0
+            conn.close()
+    except Exception:
+        spent = 0.0
+    cap = COMMAND_CENTER_SPEND_CAP_USD
+    return {
+        "spent_usd": round(spent, 6),
+        "cap_usd": cap,
+        "remaining_usd": round(max(0.0, cap - spent), 6),
+        "cap_reached": spent >= cap,
+        "openai_api_enabled": _cc_flag("OPENAI_API_ENABLED"),
+        "company_metered_ai_enabled": _cc_flag("COMPANY_METERED_AI"),
+        "bounty_ai_drafts_enabled": _cc_flag("BOUNTY_AI_DRAFTS_ENABLED"),
+    }
+
+
+def _cc_packages() -> dict:
+    root = Path(os.getenv("BOUNTY_PACKAGES_DIR", "/workspace/bounties"))
+    result = {"available": False, "packages": [], "count": 0}
+    try:
+        if not root.is_dir():
+            result["reason"] = "Local package directory is not present on this host."
+            return result
+        packages = []
+        for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith(".") or not entry.is_file() or entry.suffix.lower() != ".zip":
+                continue
+            st = entry.stat()
+            packages.append({
+                "name": entry.name,
+                "size_bytes": int(st.st_size),
+                "modified_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            })
+        result.update({"available": True, "packages": packages, "count": len(packages)})
+    except Exception as exc:
+        result["reason"] = "Package directory could not be read: " + type(exc).__name__
+    return result
+
+
+def _cc_services() -> dict:
+    try:
+        from watchdog import watchdog_snapshot
+        snap = watchdog_snapshot()
+    except Exception as exc:
+        return {"state": "unavailable", "error": type(exc).__name__, "workers": []}
+    workers = [{k: w.get(k) for k in ("worker", "state", "health", "last_activity", "age_seconds", "task_alive")}
+               for w in snap.get("workers", []) if isinstance(w, dict)]
+    return {"state": snap.get("state"), "checked_at": snap.get("checked_at"),
+            "uptime_seconds": snap.get("uptime_seconds"), "workers": workers,
+            "restart_counts": snap.get("restart_counts", {}),
+            "alert_count": len(snap.get("alerts") or [])}
+
+
+@router.get("/api/command-center/summary")
+def api_command_center_summary():
+    scanner = {k: state.get(k) for k in ("state", "agent_name", "claimed", "payouts_enabled", "last_scan",
+                                          "tasks_seen", "auto_bid_enabled", "last_bid_at")}
+    scanner["error"] = str(state.get("error"))[:300] if state.get("error") else None
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "services": _cc_services(),
+        "bounty_scanner": scanner,
+        "bids": _cc_bids(),
+        "assignments": _cc_assignments(),
+        "bid_limits": {"auto_bid_max_usd": MAX_AUTO_BID_CENTS / 100, "manual_bid_max_usd": MAX_MANUAL_BID_CENTS / 100,
+                       "manual_bids_require_owner_review": True},
+        "spend": _cc_spend(),
+        "local_packages": _cc_packages(),
+        "mode": "read-only summary; no scans, bids, submissions, or spending are triggered",
+    }
