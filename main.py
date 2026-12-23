@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+from new_life import router as new_life_router
 from openai import AsyncOpenAI
 import httpx
 
@@ -382,6 +383,7 @@ async def lifespan(app):
  except asyncio.CancelledError: pass
 
 app=FastAPI(title="Autonomous Company",lifespan=lifespan)
+app.include_router(new_life_router)
 
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
