@@ -86,7 +86,7 @@ def status():
       jobs=c.execute("SELECT COUNT(*) FROM nl_jobs").fetchone()[0]
       apps={r["status"]:r["n"] for r in c.execute("SELECT status,COUNT(*) n FROM nl_apps GROUP BY status")}
       return {"division":"New Life Employment Acquisition","ready":True,"opportunities":jobs,"applications":apps,
-      "job_ingestion":"API intake ready; live job-board connectors not yet configured",
+      "job_ingestion":"Scheduled public Jobicy USA-remote and Remotive remote feeds; inspect /api/new-life/sources for sync health",
       "safety":"Application drafts require owner review; no automatic submission"}
     finally:c.close()
 
@@ -176,7 +176,7 @@ def approve(application_id:int):
 # Remotive: public remote feed, conservative six-hour refresh and mandatory attribution.
 def _salary_number(value):
     if value is None: return None
-    match=re.search(r"(\\d[\\d,]*(?:\\.\\d+)?)",str(value))
+    match=re.search(r"(\d[\d,]*(?:\\.\d+)?)",str(value))
     return float(match.group(1).replace(",","")) if match else None
 
 def _jobicy_record(item):
@@ -199,16 +199,16 @@ def _remotive_record(item):
     company=item.get("company_name") or "Employer not listed"
     desc=item.get("description") or ""
     salary=item.get("salary") or ""
-    nums=re.findall(r"\\d[\\d,]*(?:\\.\\d+)?",str(salary))
+    nums=re.findall(r"\d[\d,]*(?:\\.\d+)?",str(salary))
     values=[float(x.replace(",","")) for x in nums]
     return {
       "external_id":"remotive:"+str(item.get("id") or item.get("url") or title+company),
       "title":title,"company":company,
-      "location":item.get("candidate_required_location") or "Remote; confirm USA eligibility",
+      "location":item.get("candidate_required_location") or "Remote; USA eligibility unverified",
       "url":item.get("url") or "https://remotive.com","source":"Remotive",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":min(values) if values else None,"salary_max":max(values) if values else None,
-      "salary_period":"year","housing":False,"relocation":False,"remote":True,
+      "salary_period":"year","housing":False,"relocation":False,"remote":any(x in (item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
       "employment_type":item.get("job_type") or "remote"
     }
 
@@ -270,7 +270,7 @@ async def discover_public_jobs(force=False):
           n=0
           for item in items:
             j=_remotive_record(item)
-            if len(j["title"])<2:continue
+            if len(j["title"])<2 or not j["remote"]:continue
             score,reasons=rank(j,p); t=stamp()
             c.execute("""INSERT INTO nl_jobs(external_id,title,company,location,url,source,description,salary_min,salary_max,salary_period,housing,relocation,remote,employment_type,status,score,reasons,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
