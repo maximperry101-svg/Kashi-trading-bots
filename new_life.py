@@ -35,7 +35,8 @@ def profile(c):
 def annual(j):
     v=j.get("salary_max") or j.get("salary_min")
     if v is None:return None
-    return float(v)*{"hour":2080,"hourly":2080,"week":52,"month":12,"year":1}.get((j.get("salary_period") or "year").lower(),1)
+    multiplier={"hour":2080,"hourly":2080,"week":52,"month":12,"year":1}.get((j.get("salary_period") or "unknown").lower())
+    return float(v)*multiplier if multiplier is not None else None
 def rank(j,p):
     score=35.0; why=["Baseline relevance score"]
     text=(j.get("title","")+" "+j.get("description","")).lower()
@@ -49,7 +50,7 @@ def rank(j,p):
     if j.get("housing"): score+=15; why.append("Housing listed")
     if j.get("relocation"): score+=8; why.append("Relocation assistance listed")
     if j.get("remote"): score+=8; why.append("Remote role listed")
-    if (j.get("employment_type") or "").lower() in ("full-time","full time","permanent"): score+=5; why.append("Full-time/permanent")
+    if "full-time" in str(j.get("employment_type") or "").lower() or "full time" in str(j.get("employment_type") or "").lower() or "permanent" in str(j.get("employment_type") or "").lower(): score+=5; why.append("Full-time/permanent")
     return round(max(0,min(100,score)),1),why
 
 class JobIn(BaseModel):
@@ -185,13 +186,13 @@ def _jobicy_record(item):
     desc=item.get("jobDescription") or item.get("description") or ""
     return {
       "external_id":"jobicy:"+str(item.get("id") or item.get("url") or title+company),
-      "title":title,"company":company,"location":item.get("jobGeo") or "USA / remote",
+      "title":title,"company":company,"location":str(item.get("jobGeo") or "USA / remote"),
       "url":item.get("url") or "https://jobicy.com","source":"Jobicy",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":_salary_number(item.get("annualSalaryMin") or item.get("salaryMin")),
       "salary_max":_salary_number(item.get("annualSalaryMax") or item.get("salaryMax")),
       "salary_period":"year","housing":False,"relocation":False,"remote":True,
-      "employment_type":item.get("jobType") or "remote"
+      "employment_type":str(item.get("jobType") or "remote")
     }
 
 def _remotive_record(item):
@@ -204,12 +205,12 @@ def _remotive_record(item):
     return {
       "external_id":"remotive:"+str(item.get("id") or item.get("url") or title+company),
       "title":title,"company":company,
-      "location":item.get("candidate_required_location") or "Remote; USA eligibility unverified",
+      "location":str(item.get("candidate_required_location") or "Remote; USA eligibility unverified"),
       "url":item.get("url") or "https://remotive.com","source":"Remotive",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":min(values) if values else None,"salary_max":max(values) if values else None,
-      "salary_period":"year","housing":False,"relocation":False,"remote":any(x in (item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
-      "employment_type":item.get("job_type") or "remote"
+      "salary_period":"hour" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per hour","hourly","/hour","/hr"]) else "week" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per week","weekly","/week"]) else "month" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per month","monthly","/month"]) else "year" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per year","annually","annual salary","yearly","/year"]) else "unknown","housing":False,"relocation":False,"remote":any(x in str(item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
+      "employment_type":str(item.get("job_type") or "remote")
     }
 
 async def _source_due(c, source, hours):
