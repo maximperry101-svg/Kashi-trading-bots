@@ -1,5 +1,5 @@
 """New Life employment intake, scoring and application-draft API."""
-import os, json, sqlite3
+import os, json, sqlite3, httpx, re
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -18,6 +18,7 @@ def conn():
       relocation INTEGER DEFAULT 0,remote INTEGER DEFAULT 0,employment_type TEXT DEFAULT '',
       status TEXT DEFAULT 'new',score REAL DEFAULT 0,reasons TEXT DEFAULT '[]',
       created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS nl_source_runs(source TEXT PRIMARY KEY,last_run TEXT NOT NULL,last_result TEXT,records INTEGER DEFAULT 0,error TEXT)""")
     c.execute("""CREATE TABLE IF NOT EXISTS nl_apps(
       id INTEGER PRIMARY KEY AUTOINCREMENT,job_id INTEGER NOT NULL UNIQUE,status TEXT NOT NULL,
       draft TEXT NOT NULL,approved_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
@@ -167,4 +168,140 @@ def approve(application_id:int):
       if a["status"]!="pending_approval":raise HTTPException(409,"Only pending drafts can be approved")
       t=stamp();c.execute("UPDATE nl_apps SET status='approved',approved_at=?,updated_at=? WHERE id=?",(t,t,application_id));c.commit()
       return {"approved":True,"notice":"Approval recorded only. This does not submit the application."}
+    finally:c.close()
+
+
+# --- Scheduled public job-feed discovery ---
+# Jobicy: public USA remote feed, max one sync/hour per provider guidance.
+# Remotive: public remote feed, conservative six-hour refresh and mandatory attribution.
+def _salary_number(value):
+    if value is None: return None
+    match=re.search(r"(\\d[\\d,]*(?:\\.\\d+)?)",str(value))
+    return float(match.group(1).replace(",","")) if match else None
+
+def _jobicy_record(item):
+    title=item.get("jobTitle") or item.get("title") or ""
+    company=item.get("companyName") or item.get("company") or "Employer not listed"
+    desc=item.get("jobDescription") or item.get("description") or ""
+    return {
+      "external_id":"jobicy:"+str(item.get("id") or item.get("url") or title+company),
+      "title":title,"company":company,"location":item.get("jobGeo") or "USA / remote",
+      "url":item.get("url") or "https://jobicy.com","source":"Jobicy",
+      "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
+      "salary_min":_salary_number(item.get("annualSalaryMin") or item.get("salaryMin")),
+      "salary_max":_salary_number(item.get("annualSalaryMax") or item.get("salaryMax")),
+      "salary_period":"year","housing":False,"relocation":False,"remote":True,
+      "employment_type":item.get("jobType") or "remote"
+    }
+
+def _remotive_record(item):
+    title=item.get("title") or ""
+    company=item.get("company_name") or "Employer not listed"
+    desc=item.get("description") or ""
+    salary=item.get("salary") or ""
+    nums=re.findall(r"\\d[\\d,]*(?:\\.\\d+)?",str(salary))
+    values=[float(x.replace(",","")) for x in nums]
+    return {
+      "external_id":"remotive:"+str(item.get("id") or item.get("url") or title+company),
+      "title":title,"company":company,
+      "location":item.get("candidate_required_location") or "Remote; confirm USA eligibility",
+      "url":item.get("url") or "https://remotive.com","source":"Remotive",
+      "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
+      "salary_min":min(values) if values else None,"salary_max":max(values) if values else None,
+      "salary_period":"year","housing":False,"relocation":False,"remote":True,
+      "employment_type":item.get("job_type") or "remote"
+    }
+
+async def _source_due(c, source, hours):
+    row=c.execute("SELECT last_run FROM nl_source_runs WHERE source=?",(source,)).fetchone()
+    if not row:return True
+    try:
+      last=datetime.fromisoformat(row["last_run"])
+      return (datetime.now(timezone.utc)-last).total_seconds() >= hours*3600
+    except Exception:return True
+
+def _source_record(c, source, result, count, error=None):
+    c.execute("""INSERT INTO nl_source_runs(source,last_run,last_result,records,error)
+      VALUES(?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET last_run=excluded.last_run,
+      last_result=excluded.last_result,records=excluded.records,error=excluded.error""",
+      (source,stamp(),result,count,error))
+    c.commit()
+
+async def discover_public_jobs(force=False):
+    c=conn()
+    c.execute("""CREATE TABLE IF NOT EXISTS nl_source_runs(
+      source TEXT PRIMARY KEY,last_run TEXT NOT NULL,last_result TEXT,records INTEGER DEFAULT 0,error TEXT)""")
+    c.commit()
+    p=profile(c)
+    summary={"inserted_or_updated":0,"sources":{}}
+    async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"NewLifeEmploymentScout/1.0"}) as client:
+      # Jobicy allows public API access without a key; retain the original listing URL/source.
+      if force or _source_due(c,"jobicy",1):
+        try:
+          resp=await client.get("https://jobicy.com/api/jobs",params={"count":100,"geo":"usa"})
+          resp.raise_for_status()
+          items=resp.json().get("jobs",[])
+          n=0
+          for item in items:
+            j=_jobicy_record(item)
+            if len(j["title"])<2:continue
+            score,reasons=rank(j,p); t=stamp()
+            c.execute("""INSERT INTO nl_jobs(external_id,title,company,location,url,source,description,salary_min,salary_max,salary_period,housing,relocation,remote,employment_type,status,score,reasons,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
+            ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
+            location=excluded.location,url=excluded.url,description=excluded.description,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
+            reasons=excluded.reasons,updated_at=excluded.updated_at""",
+            (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
+             j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
+            n+=1
+          _source_record(c,"jobicy","ok",n); summary["sources"]["jobicy"]={"status":"ok","records":n}
+          summary["inserted_or_updated"]+=n
+        except Exception as exc:
+          _source_record(c,"jobicy","error",0,str(exc)[:300]); summary["sources"]["jobicy"]={"status":"error","error":str(exc)[:200]}
+      else: summary["sources"]["jobicy"]={"status":"skipped","reason":"hourly rate limit"}
+
+      # Remotive recommends no more than four API pulls/day. Keep a six-hour interval.
+      if force or _source_due(c,"remotive",6):
+        try:
+          resp=await client.get("https://remotive.com/api/remote-jobs",params={"limit":100})
+          resp.raise_for_status()
+          items=resp.json().get("jobs",[])
+          n=0
+          for item in items:
+            j=_remotive_record(item)
+            if len(j["title"])<2:continue
+            score,reasons=rank(j,p); t=stamp()
+            c.execute("""INSERT INTO nl_jobs(external_id,title,company,location,url,source,description,salary_min,salary_max,salary_period,housing,relocation,remote,employment_type,status,score,reasons,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
+            ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
+            location=excluded.location,url=excluded.url,description=excluded.description,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,score=excluded.score,
+            reasons=excluded.reasons,updated_at=excluded.updated_at""",
+            (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
+             j["salary_min"],j["salary_max"],j["salary_period"],0,0,1,j["employment_type"],score,json.dumps(reasons),t,t))
+            n+=1
+          _source_record(c,"remotive","ok",n); summary["sources"]["remotive"]={"status":"ok","records":n}
+          summary["inserted_or_updated"]+=n
+        except Exception as exc:
+          _source_record(c,"remotive","error",0,str(exc)[:300]); summary["sources"]["remotive"]={"status":"error","error":str(exc)[:200]}
+      else: summary["sources"]["remotive"]={"status":"skipped","reason":"six-hour refresh interval"}
+    c.close()
+    return summary
+
+@router.post("/scan")
+async def scan_jobs(force:bool=False):
+    """Run due public job-feed scans. force=true bypasses local schedule; use sparingly."""
+    return await discover_public_jobs(force=force)
+
+@router.get("/sources")
+def source_status():
+    c=conn()
+    try:
+      c.execute("""CREATE TABLE IF NOT EXISTS nl_source_runs(
+        source TEXT PRIMARY KEY,last_run TEXT NOT NULL,last_result TEXT,records INTEGER DEFAULT 0,error TEXT)""")
+      rows=[dict(r) for r in c.execute("SELECT * FROM nl_source_runs ORDER BY source")]
+      return {"sources":rows,"available_connectors":["Jobicy public USA remote jobs","Remotive public remote jobs"],
+              "limits":{"jobicy":"No more than one sync per hour; source attribution/link preserved","remotive":"At most four API pulls per day; source attribution/link preserved"},
+              "not_connected":["USAJOBS (requires free API key and registered email)","Adzuna (requires app ID and API key)"]}
     finally:c.close()
