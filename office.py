@@ -977,13 +977,13 @@ let lastFeed='';
 $('briefTeam').onclick=async()=>{
  if(!token)return login();
  if(busy||!confirm('Ask Morgan, Jordan and Taylor using 3 OpenRouter Free requests? Sends the displayed prompt, public task titles and activity counts. No paid fallback.'))return;
- const version=epoch;busy=true;render();$('briefTeam').disabled=true;
+ const version=epoch,brief=$('directive').value;busy=true;render();$('briefTeam').disabled=true;
  const out=$('briefOutput');out.replaceChildren();
  try{
  for(let i=0;i<3&&epoch===version;i++){
  let [name,,id]=team[i];entry(out,'h3',name);let line=entry(out,'p','Checking…');
  try{
- const result=await api('office/chat',{provider:'openrouter',agent_id:id,message:$('directive').value,context:{status:state(i),last_check:records[i]?.at,public_titles:i===0?records[i]?.data?.titles:undefined,tasks:$('seen').textContent,bids:$('bids').textContent,jobs:$('jobs').textContent,payouts:$('paid').textContent,screening:i===1?records[i]?.data?.scan?.skipped:undefined,hires:i===2?records[i]?.data?.hires:undefined,completed:i===2?records[i]?.data?.completed:undefined}});
+ const result=await api('office/chat',{provider:'openrouter',agent_id:id,message:brief,context:{status:state(i),last_check:records[i]?.at,public_titles:i===0?records[i]?.data?.titles:undefined,tasks:$('seen').textContent,bids:$('bids').textContent,jobs:$('jobs').textContent,payouts:$('paid').textContent,screening:i===1?records[i]?.data?.scan?.skipped:undefined,hires:i===2?records[i]?.data?.hires:undefined,completed:i===2?records[i]?.data?.completed:undefined}});
  line.textContent=result.answer
  }catch(e){line.textContent=e.message}
  }
@@ -1044,10 +1044,10 @@ async function refresh(){
  put('sync',(failures?failures+' sources unavailable · ':'Checked ')+new Date().toLocaleTimeString());render()
  }catch{put('sync','Could not update. Previous numbers may be stale.');put('focus','Refresh required');put('reason','Data format unavailable.')}finally{loading=false;$('refresh').disabled=false}}
 $('refresh').onclick=refresh;$('review').onclick=()=>choose(focus);
-function lock(){epoch++;token='';try{localStorage.removeItem(tokenKey)}catch{}threads=team.map(()=>[]);drafts=team.map(()=>'');$('question').value='';showLog();render()}
+function lock(){epoch++;$('briefOutput').replaceChildren();clearDesk();token='';try{localStorage.removeItem(tokenKey)}catch{}threads=team.map(()=>[]);drafts=team.map(()=>'');$('question').value='';showLog();render()}
 function login(){put('error','');$('login').showModal()}
 $('lock').onclick=()=>token?lock():login();$('cancel').onclick=()=>$('login').close();$('login').onclose=()=>{$('password').value=''};
-$('auth').onsubmit=async e=>{e.preventDefault();let btn=e.submitter;btn.disabled=true;try{let d=await api('owner/login',{password:$('password').value});if(!$('login').open)return;token=d.token;$('login').close();put('notice','Unlocked for this page.');render()}catch(err){put('error',err.message)}finally{btn.disabled=false}};
+$('auth').onsubmit=async e=>{e.preventDefault();let btn=e.submitter;btn.disabled=true;try{let d=await api('owner/login',{password:$('password').value});if(!$('login').open)return;token=d.token;$('login').close();put('notice','Unlocked for this page.');render();discovery()}catch(err){put('error',err.message)}finally{btn.disabled=false}};
 $('change').onclick=async()=>{let [name,,id]=team[current],command=(controls[id]?.enabled?'pause ':'resume ')+name;
  if(!confirm('Confirm '+command+'? This changes the live worker using existing permissions. An in-progress cycle may finish.'))return;
  busy=true;render();try{let r=await api('office/commands',{command,confirm_change:true});put('notice',r.message);await refresh()}catch(e){put('notice',e.message+' Check status before retrying.')}finally{busy=false;render()}};
