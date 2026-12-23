@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
-from new_life import router as new_life_router
+from new_life import router as new_life_router, discover_public_jobs
 from openai import AsyncOpenAI
 import httpx
 
@@ -360,6 +360,13 @@ Produce one concise work update with: findings, concrete next action the softwar
    running["current_task"]=f"Drafted {result['generated']} Bounty proposal/delivery drafts for owner review"
  except Exception as exc:
   log("system","collaboration_error",{"error":(str(exc) or type(exc).__name__)[:500]})
+ try:
+  discovery=await discover_public_jobs()
+  if discovery.get("inserted_or_updated"):
+   log("market_scout","new_life_discovery",discovery)
+   running["current_task"]="New Life imported/updated "+str(discovery["inserted_or_updated"])+" job listings"
+ except Exception as exc:
+  log("market_scout","new_life_discovery_error",{"error":(str(exc) or type(exc).__name__)[:400]})
 
 client=None
 
