@@ -6,10 +6,23 @@ from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
-MODEL=os.getenv("OPENAI_MODEL","gpt-5-mini")
 INTERVAL=int(os.getenv("CYCLE_INTERVAL_SECONDS","900"))
-client=AsyncOpenAI() if os.getenv("OPENAI_API_KEY") else None
 running={"state":"starting","cycle":0,"last_cycle":None,"current_task":"Starting agent team","last_error":None}
+
+class AIConfigurationError(ValueError):
+ pass
+
+def ai_client():
+ provider=os.getenv("COMPANY_AI_PROVIDER","openai").lower().strip()
+ if provider=="openai":
+  key=os.getenv("OPENAI_API_KEY")
+  return (AsyncOpenAI(api_key=key) if key else None,os.getenv("OPENAI_MODEL","gpt-5-mini"))
+ if provider=="xai":
+  key=os.getenv("XAI_API_KEY")
+  if not key:
+   raise AIConfigurationError("XAI_API_KEY is required for the xai provider")
+  return AsyncOpenAI(api_key=key,base_url="https://api.x.ai/v1"),os.getenv("XAI_MODEL","grok-4.7")
+ raise AIConfigurationError("COMPANY_AI_PROVIDER must be openai or xai")
 
 TEAM={
  "ceo":"Set priorities, allocate work, and select the best risk-adjusted path to legitimate online profit.",
@@ -98,11 +111,15 @@ async def local_review():
 
 async def cycle():
  running["cycle"]+=1; running["current_task"]="CEO assigning work"
- if not client or os.getenv("COMPANY_METERED_AI")!="1":
+ if os.getenv("COMPANY_METERED_AI")!="1":
   await local_review()
   return
  running["state"]="working"; running["last_error"]=None
  try:
+  client,model=ai_client()
+  if not client:
+   await local_review()
+   return
   history=db(); rows=history.execute("SELECT role,event,detail FROM events ORDER BY id DESC LIMIT 25").fetchall(); history.close()
   context=json.dumps(rows)
   for role,mission in TEAM.items():
@@ -111,14 +128,15 @@ async def cycle():
 Company objective: earn real, legal internet revenue with near-zero owner labor. Be evidence-led, cost-conscious and execution-oriented. No fake revenue, spam, deception, unauthorized account creation, financial transactions, paid ads, or purchases. Trading is research/paper-trading only; never place live trades.
 Current team context: {context}
 Produce one concise work update with: findings, concrete next action the software team can execute, expected cost, risks, and evidence needed. If no verified external data or integration is available, say so and specify the smallest useful next step. Do not claim an action occurred unless a connected tool actually performed it."""
-   response=await client.responses.create(model=MODEL,input=prompt)
+   response=await client.responses.create(model=model,input=prompt)
    output=response.output_text
    log(role,"work_update",{"output":output})
   running["state"]="idle"; running["current_task"]="Cycle complete; waiting for next operating cycle"
   running["last_cycle"]=datetime.now(timezone.utc).isoformat()
  except Exception as e:
-  running["state"]="error"; running["last_error"]=str(e)[:1000]; running["current_task"]="Cycle failed; will retry"
-  log("system","error",{"error":str(e)[:1000]})
+  error=str(e) if isinstance(e,AIConfigurationError) else type(e).__name__
+  running["state"]="error"; running["last_error"]=error; running["current_task"]="Cycle failed; will retry"
+  log("system","error",{"error":error})
 
 async def worker():
  while True:
