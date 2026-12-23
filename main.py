@@ -9,7 +9,7 @@ from openai import AsyncOpenAI
 from task_ops import router as task_ops_router, task_worker as task_ops_worker
 from bounty_ops import router as bounty_ops_router, bounty_worker as bounty_ops_worker
 from ops_supervisor import router as ops_supervisor_router, supervisor_worker as ops_supervisor_worker
-from office import router as office_router, studio_worker
+from office import router as office_router, studio_worker, _market_loop, _gloop
 from control_plane import router as control_router, get_agent_settings, all_agent_settings
 from watchdog import router as watchdog_router, worker_supervisor, watchdog_snapshot
 
@@ -89,7 +89,7 @@ def api_cooldown_active():
    retry_minutes=retry_cooldown_minutes(str(detail.get("error","")))
    if retry_minutes is not None:
     provider_until=datetime.fromisoformat(error_event["ts"])+timedelta(minutes=retry_minutes)
-    if provider_until < until:
+    if provider_until > until:
      until=provider_until
      c.execute("UPDATE app_state SET value=? WHERE key='api_rate_limit_until'",(until.isoformat(),))
      c.commit()
@@ -301,6 +301,25 @@ async def settle_open_trades(markets):
    c.execute("UPDATE paper_trades SET status='settled',settled_at=?,result=?,pnl=? WHERE id=?",(now(),result,pnl,t["id"]))
    c.commit(); c.close()
    log("performance","paper_trade_settled",{"trade_id":t["id"],"ticker":t["ticker"],"result":result,"pnl":pnl})
+def local_role_checks(markets, settings):
+ reports={}
+ quotes=[(get_price(m,"yes_ask_dollars","yes_ask"),get_price(m,"no_ask_dollars","no_ask")) for m in markets]
+ n=len(markets)
+ for role,cfg in settings.items():
+  if role not in TEAM or not all(cfg.get(k) for k in ("enabled","research","analysis")):
+   continue
+  if role=="trader_fundamentals":
+   count=sum(bool(m.get("title") and m.get("event_ticker")) for m in markets)
+   reports[role]=f"{count} of {n} have both an event ID and a title for further research."
+  elif role=="trader_rules":
+   count=sum(not str(m.get("rules_primary") or "").strip() for m in markets)
+   reports[role]=f"{count} of {n} lack primary settlement rules in the snapshot."
+  elif role=="trader_quant":
+   reports[role]=f"{sum(a+b>1.050001 for a,b in quotes)} of {n} have a quoted spread above 5 cents."
+  elif role=="trader_contrarian":
+   reports[role]=f"{sum(max(a,b)>=0.95 for a,b in quotes)} of {n} have a side quoted at 95 cents or higher."
+ return reports
+
 async def run_cycle():
  global client, OPENAI_KEY_CONFIGURED
  running["cycle"]+=1; running["current_task"]="Retrieving open Kalshi markets"; running["state"]="working"; running["last_error"]=None
@@ -368,6 +387,8 @@ async def run_cycle():
   # Prioritize liquid, near-term contracts. Long-dated markets are excluded above.
   candidates=sorted(candidates,key=lambda m:(num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0))),reverse=True)
   running["local_screen"]={"as_of":now(),"candidate_count":len(candidates),"analysis_available":bool(client),"top_candidates":[{"ticker":m.get("ticker"),"title":m.get("title"),"volume_24h":num(m.get("volume_24h_fp"),num(m.get("volume_24h"),0)),"yes_ask":get_price(m,"yes_ask_dollars","yes_ask"),"no_ask":get_price(m,"no_ask_dollars","no_ask"),"close_time":m.get("close_time") or m.get("expiration_time")} for m in candidates[:10]]}
+  running["local_screen"]["role_checks"]=local_role_checks(candidates,all_agent_settings())
+  running["local_screen"]["analysis_available"]=bool(client) and not api_cooldown_active()
   candidates=candidates[:MAX_MARKETS_PER_CYCLE]
   running["current_task"]=f"Local screening complete; AI analysis of {len(candidates)} finalists" if client else f"Local screening complete; {len(candidates)} finalists queued, AI unavailable"
   for idx,m in enumerate(candidates):
@@ -379,6 +400,7 @@ async def run_cycle():
    running["current_task"]=f"One-call four-role analysis {idx+1}/{len(candidates)}: {m.get('ticker')}"
    spend=db(); current_spend=spend.execute("SELECT COALESCE(SUM(cost_usd),0) FROM api_usage").fetchone()[0]; spend.close()
    if current_spend>=4.50:
+    running["local_screen"]["analysis_available"]=False; running["last_cycle"]=now()
     running["state"]="paused"; running["current_task"]="Paused: API usage reached $4.50 safety reserve below the $5 cap"; log("overseer","api_budget_pause",{"estimated_spend_usd":current_spend}); return
    batch_results=await analyst_team(m)
    yes_ask=get_price(m,"yes_ask_dollars","yes_ask")
@@ -421,6 +443,7 @@ async def run_cycle():
     running["paper_trades"]+=1
     log("paper_exchange","simulated_order_filled",{"trade_id":trade_id,"agent":role,"ticker":m.get("ticker"),"side":side,"contracts":contracts,"entry_price":price,"cost":cost,"max_payout":contracts,"edge":edge,"confidence":result["confidence"],"note":"SIMULATED ONLY; independent trader gate passed; no Kalshi order submitted"})
   if api_cooldown_active():
+   running["local_screen"]["analysis_available"]=False
    cooldown_state=db(); cooldown_row=cooldown_state.execute("SELECT value FROM app_state WHERE key='api_rate_limit_until'").fetchone(); cooldown_state.close()
    cooldown_until=cooldown_row["value"] if cooldown_row else "unknown"
    running["state"]="paused"; running["current_task"]="Paused by OpenAI rate-limit cooldown until "+cooldown_until
@@ -442,7 +465,7 @@ async def worker():
   if row:
    started=datetime.fromisoformat(row["value"])
    if (datetime.now(timezone.utc)-started).total_seconds()>=7*86400:
-    running["state"]="completed"; running["current_task"]="Seven-day paper challenge complete"; return
+    running["state"]="completed"; running["current_task"]="Seven-day paper challenge complete"; await asyncio.sleep(INTERVAL); continue
   await run_cycle()
   try: await run_research_director()
   except Exception as e: log("research_director","worker_review_error",{"error":str(e)[:300]})
@@ -466,6 +489,8 @@ async def lifespan(app):
   "bounty_worker":bounty_ops_worker,
   "ops_supervisor":ops_supervisor_worker,
   "bot_studio":studio_worker,
+  "job_search":_market_loop,
+  "gemini_review":_gloop,
  }))
  yield
  watchdog_task.cancel()
