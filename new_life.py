@@ -27,7 +27,7 @@ def conn():
       "summary":"Approximately 16 years of residential and commercial painting experience, including lead-painter responsibilities, high-end residential work, surface preparation, drywall repair, staining, coatings, crew coordination, jobsite sequencing and estimating exposure. Open to paid training and new industries.",
       "skills":["painting","commercial painting","residential painting","lead painter","drywall repair","surface preparation","staining","coatings","crew leadership","jobsite coordination","estimating","customer service","power washing","handyman","quality control","project coordination"],
       "target_roles":["painting estimator","estimating assistant","takeoff assistant","project coordinator","production coordinator","facilities technician","maintenance technician","operations associate","customer support","paid trainee"],
-      "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":None,"resume_text":""}
+      "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":None,"resume_text":"","full_name":"","email":"","phone":"","city":"","state":"","work_history":"","education":"","drivers_license":"","authorized_to_work_us":""}
       c.execute("INSERT INTO nl_profile VALUES(1,?,?)",(json.dumps(p),stamp()))
     c.commit(); return c
 def profile(c):
@@ -51,6 +51,10 @@ def rank(j,p):
     if j.get("relocation"): score+=8; why.append("Relocation assistance listed")
     if j.get("remote"): score+=8; why.append("Remote role listed")
     if "full-time" in str(j.get("employment_type") or "").lower() or "full time" in str(j.get("employment_type") or "").lower() or "permanent" in str(j.get("employment_type") or "").lower(): score+=5; why.append("Full-time/permanent")
+    if any(x in text for x in ["maintenance","facilities","handyman","property maintenance","unit turn"]): score+=12; why.append("Maintenance/facilities match")
+    if any(x in text for x in ["painting estimator","paint estimator","estimating","takeoff"]): score+=12; why.append("Estimating match")
+    if any(x in text for x in ["housing provided","free housing","employee housing","staff housing","on-site housing","onsite housing","room and board"]): score+=10; why.append("Housing mentioned in listing")
+    if any(x in text for x in ["paid training","will train","training provided","no experience"]): score+=6; why.append("Training offered")
     return round(max(0,min(100,score)),1),why
 
 class JobIn(BaseModel):
@@ -79,6 +83,33 @@ class ProfileIn(BaseModel):
     remote_preferred:bool|None=None
     minimum_annual_salary_usd:float|None=None
     resume_text:str|None=None
+    authorized_to_work_us:str|None=None
+    drivers_license:str|None=None
+    education:str|None=None
+    work_history:str|None=None
+    state:str|None=None
+    city:str|None=None
+    phone:str|None=None
+    email:str|None=None
+    full_name:str|None=None
+
+
+ANSWERS=[
+ {"question":"Tell us about yourself","answer":"I have approximately 16 years of residential and commercial painting experience, including lead-painter responsibilities and high-end residential work. My experience includes surface preparation, drywall repair, staining, coatings, power washing, handyman work, quality control, crew coordination, jobsite sequencing, and estimating exposure. I am dependable, detail-oriented, comfortable working with customers and crews, and open to paid training and applying my field-services and operations experience in a new industry."},
+ {"question":"Why do you want this job?","answer":"I am looking for a stable opportunity where I can use my field-services, operations, and customer-service experience while continuing to learn and grow. I am especially interested in roles involving coordination, maintenance, estimating, production, or hands-on problem solving, and I welcome paid training."},
+ {"question":"Why are you a good fit for this role?","answer":"I bring approximately 16 years of hands-on experience, lead-painter responsibility, strong attention to quality, and experience coordinating people, materials, and jobsite sequencing. I understand preparation, repair, coatings, estimating exposure, customer expectations, and what it takes to finish work correctly and on schedule."},
+ {"question":"Describe a challenge you solved at work","answer":"On painting and repair jobs, unexpected surface damage or preparation problems can threaten the schedule and final quality. I assess the issue, explain the options, resequence the work, coordinate the crew and materials, and make sure repairs and preparation are completed correctly before coatings are applied. That approach protects quality while keeping the job moving."},
+ {"question":"What is your greatest strength?","answer":"My greatest strength is combining hands-on skill with jobsite coordination. I notice preparation and quality issues early, organize the sequence of work, communicate clearly, and follow through until the finished result meets a high standard."},
+ {"question":"What is an area you are working to improve?","answer":"I am working to expand my estimating, project-coordination, and computer-based skills so I can move into broader operations, facilities, maintenance, or estimating roles. I learn quickly through hands-on training and real work."},
+ {"question":"Why are you looking for a new role?","answer":"I am looking for a more stable long-term opportunity with room to grow. I want to use my experience in field services and operations in a role that offers consistent work, training, and a future."},
+ {"question":"What are your salary expectations?","answer":"I am flexible and open to discussing compensation based on the responsibilities, schedule, housing or relocation support, training, and long-term growth opportunity offered with the role."},
+ {"question":"When can you start?","answer":"I can start as soon as possible, subject to completing any required hiring steps and arranging travel or relocation if needed."},
+ {"question":"Anything else we should know?","answer":"I am open to relocation nationwide and to paid training in a new industry. Employer-provided housing, relocation assistance, and long-term career growth are strong positives for me. I bring a strong work ethic, hands-on problem-solving ability, and experience coordinating crews and jobsites."},
+]
+
+@router.get("/answers")
+def get_answers():
+    return {"answers":ANSWERS,"count":len(ANSWERS)}
 
 @router.get("/status")
 def status():
