@@ -65,3 +65,26 @@ class Board(unittest.TestCase):
             asyncio.run(b.sync_once())
         self.assertTrue(b.board()["regional"]["jobs"])
         self.assertEqual(self.c.execute("SELECT status FROM nl_tasks WHERE kind='regional'").fetchone()[0],"queued")
+    def test_partial_sync_and_independent_finance_updates(self):
+        scout={**FEED,"as_of":"2026-12-25T04:00:00Z","jobs":[{**JOB,"id":"second"}]}
+        review={**FEED,"as_of":"2026-12-25T05:00:00Z","regions":[],"jobs":[{**JOB,"state":"closed"}]}
+        self.assertEqual(2,b.merge_updates(self.c,{"openings":FEED,"scout":scout,"review":review}))
+        b.merge_updates(self.c,{"openings":FEED})
+        d=b.board()["regional"]
+        self.assertEqual(d["as_of"],scout["as_of"])
+        self.assertEqual(d["regions"],scout["regions"])
+        self.assertEqual({j["id"]:j["state"] for j in d["jobs"]},{"second":"listed","sample":"closed"})
+        next_run={**scout,"as_of":"2026-12-25T06:00:00Z","jobs":[]}
+        self.assertEqual(2,b.merge_updates(self.c,{"scout":next_run}))
+        self.assertEqual(b.board()["regional"]["as_of"],next_run["as_of"])
+    def test_delta_replay(self):
+        new={**FEED,"as_of":"2026-12-25T04:00:00Z","jobs":[{**JOB,"pay":[24,24]}]}
+        b.merge_updates(self.c,{"scout":new})
+        b.merge_updates(self.c,{"scout":FEED})
+        self.assertEqual(b.board()["regional"]["jobs"][0]["pay"],[24,24])
+    def test_one_bad_file(self):
+        d={"openings":FEED,"scout":ValueError(),"review":ValueError()}
+        with patch.object(b,"fetch_feed",AsyncMock(return_value=d)),patch.object(b,"check_filler",AsyncMock()):
+            asyncio.run(b.sync_once())
+        self.assertEqual(len(b.board()["regional"]["jobs"]),1)
+        self.assertEqual(self.c.execute("SELECT status FROM nl_tasks WHERE kind='regional'").fetchone()[0],"queued")

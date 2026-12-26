@@ -28,3 +28,16 @@ NL_PAIR_UNTIL in Unix seconds. Filler is the initial private profile source. Nev
 profiles, credentials or the database. Keep backups private. All owner routes require a signed session.
 Review and submit on the employer site. No message or application is sent by the New Life API.
 Run python -m unittest discover -s tests with requirements installed.
+
+### Incremental public data
+
+The regional-feed branch carries openings.json (baseline), scout.json (last search)
+and review.json (last financial review of public employer facts). Each contains
+version 1, an ISO as_of timestamp, a regions list and a jobs list. Write only new
+or changed full records with stable IDs to each update. A new scout report can
+have an empty jobs array. It never deletes earlier records. Explicitly mark a
+withdrawn role closed. Only scout searches can advance coverage after the baseline.
+The volume retains up to 120 rows plus per-ID timestamps so a delayed download
+can't reopen a closed job. The public Company /api/new-life/board regional object
+is the combined source. The two update files are independent and polled every
+ten minutes. A malformed file is retried while valid sources continue to load.

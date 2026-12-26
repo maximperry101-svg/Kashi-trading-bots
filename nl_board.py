@@ -93,7 +93,7 @@ def public_snapshot(data):
     return {"version":1,"regions":list(dict.fromkeys(data["regions"])),"as_of":data["as_of"],"jobs":list(rows.values())}
 
 
-def ingest(c, payload):
+def ingest(c, payload, versions=None):
     feed=public_snapshot(payload)
     old=store.get_state(c,"public_feed")
     if old and datetime.fromisoformat(json.loads(old)["as_of"])>datetime.fromisoformat(feed["as_of"]):
@@ -117,16 +117,57 @@ def ingest(c, payload):
                      ("regional:"+j["id"],j["title"],j["employer"],j["location"],j["url"],desc,
                       pay[0],pay[1],int(bool(j.get("housing"))), "full-time" if j.get("full_time") else "",now,now,status))
         c.execute("INSERT OR REPLACE INTO nl_state VALUES('public_feed',?)",(json.dumps(feed),))
+        if versions is not None:
+            c.execute("INSERT OR REPLACE INTO nl_state VALUES('feed_versions',?)",(json.dumps(versions),))
         c.execute("INSERT OR REPLACE INTO nl_state VALUES('last_sync',?)",(now,))
     return len(feed["jobs"])
 
 
+def merge_updates(c, reports):
+    """Keep the combined result across runs. Review edits never imply a regional search."""
+    previous=json.loads(store.get_state(c,"public_feed","null"))
+    versions=json.loads(store.get_state(c,"feed_versions","{}"))
+    rows={j["id"]:j for j in (previous or {}).get("jobs",[])}
+    coverage=previous
+    stamps={k:datetime.fromisoformat(v) for k,v in versions.items()}
+    for source,report in reports.items():
+        report=public_snapshot(report)
+        ts=datetime.fromisoformat(report["as_of"])
+        if source!="review" and (not coverage or ts>datetime.fromisoformat(coverage["as_of"])):
+            coverage=report
+        for item in report["jobs"]:
+            key=item["id"]
+            if key in stamps and stamps[key]>=ts:continue
+            if key in rows and rows[key]["checked"]>item["checked"]:continue
+            rows[key]=item
+            stamps[key]=ts
+            versions[key]=report["as_of"]
+    if not coverage:raise ValueError("no scout report")
+    # Keep recent open results first. Remember retired IDs to prevent old snapshots
+    # from bringing them back the next time the baseline is read.
+    order=sorted(rows.values(),key=lambda j:(j["state"]!="closed",j["checked"],stamps.get(j["id"],datetime.min.replace(tzinfo=timezone.utc))),reverse=True)
+    baseline={j["id"] for payload in reports.values() for j in payload["jobs"]}
+    keep=baseline | {j["id"] for j in order[:120]}
+    return ingest(c,{**coverage,"jobs":order[:120]},{k:v for k,v in versions.items() if k in keep})
+
+
 async def fetch_feed():
     async with httpx.AsyncClient(timeout=15,headers={"User-Agent":"NewLifeBoard/4"}) as client:
-        r=await client.get(FEED)
-        r.raise_for_status()
-        if len(r.content)>2_000_000: raise ValueError("oversize")
-        return r.json()
+        async def read(name):
+            r=await client.get(FEED.rsplit("/",1)[0]+"/"+name+".json")
+            r.raise_for_status()
+            if len(r.content)>2_000_000: raise ValueError("oversize")
+            report=public_snapshot(r.json())
+            for item in report["jobs"]:
+                pay=item.get("pay")
+                if pay is not None and (not isinstance(pay,list) or len(pay)!=2 or
+                        not all(type(n) in (int,float) and 0<n<10000 for n in pay) or pay[0]>pay[1]):
+                    raise ValueError("invalid pay")
+                datetime.strptime(item["checked"],"%Y-%m-%d")
+            return report
+        names=("openings","scout","review")
+        results=await asyncio.gather(*(read(name) for name in names),return_exceptions=True)
+        return dict(zip(names,results))
 
 
 async def check_filler(c):
@@ -145,10 +186,11 @@ async def sync_once():
                 return
             store.recover_stale(c)
             for kind,seconds in (("regional",600),("filler",1800)):
-                last=store.get_state(c,"run_"+kind,"0")
+                clock="run_"+kind+("_incremental" if kind=="regional" else "")
+                last=store.get_state(c,clock,"0")
                 if time.time()-float(last)>=seconds:
                     if store.enqueue(c,kind,dedupe_key="board:"+kind):
-                        store.set_state(c,"run_"+kind,str(time.time()))
+                        store.set_state(c,clock,str(time.time()))
             for _ in range(2):
                 task=store.claim(c,"newlife",["regional","filler"])
                 if not task: break
@@ -156,7 +198,12 @@ async def sync_once():
                 try:
                     n=0
                     if kind=="regional":
-                        n=ingest(c,await fetch_feed())
+                        reports=await fetch_feed()
+                        valid={k:v for k,v in reports.items() if isinstance(v,dict)}
+                        if valid:
+                            n=merge_updates(c,valid)
+                        if len(valid)!=len(reports) or not valid:
+                            raise ValueError("incomplete feed")
                     else:
                         await check_filler(c)
                     nl._source_record(c,kind,"ok",n)
@@ -167,7 +214,8 @@ async def sync_once():
                     nl._source_record(c,kind,"error",0,err)
                     if store.fail(c,task,err)=="failed":
                         # Back off for five minutes after an exhausted check.
-                        store.set_state(c,"run_"+kind,str(time.time()-(300 if kind=="regional" else 1500)))
+                        clock="run_"+kind+("_incremental" if kind=="regional" else "")
+                        store.set_state(c,clock,str(time.time()-(300 if kind=="regional" else 1500)))
             store.heartbeat(c,"newlife","recruiter","waiting")
             c.execute("DELETE FROM nl_tasks WHERE kind IN ('regional','filler') AND status IN ('done','failed') AND updated_at<?",
                       ((datetime.now(timezone.utc)-timedelta(days=14)).isoformat(),))
