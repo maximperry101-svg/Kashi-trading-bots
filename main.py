@@ -4,7 +4,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from new_life import router as new_life_router, discover_public_jobs
-from openai import AsyncOpenAI
+import nl_board
+try:
+ from openai import AsyncOpenAI
+except ImportError:
+ AsyncOpenAI=None
 import httpx
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
@@ -384,13 +388,23 @@ async def lifespan(app):
   try: client=AsyncOpenAI(api_key=openai_key())
   except Exception: client=None
  task=asyncio.create_task(worker())
- yield
- task.cancel()
- try: await task
- except asyncio.CancelledError: pass
+ board_task=asyncio.create_task(nl_board.loop())
+ try: yield
+ finally:
+  for t in (task,board_task): t.cancel()
+  await asyncio.gather(task,board_task,return_exceptions=True)
 
 app=FastAPI(title="Autonomous Company",lifespan=lifespan)
 app.include_router(new_life_router)
+app.include_router(nl_board.router)
+app.include_router(nl_board.private)
+
+@app.middleware("http")
+async def privacy(request,call_next):
+ response=await call_next(request)
+ if request.url.path.startswith("/api/new-life"):
+  response.headers["Cache-Control"]="no-store"
+ return response
 
 @app.get("/health")
 def health(): return {"ok":True,"agent":running}
@@ -411,47 +425,15 @@ def status():
 
 @app.get("/",response_class=HTMLResponse)
 def dashboard():
- return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Autonomous Company</title><style>body{font:16px system-ui;max-width:900px;margin:30px auto;padding:0 16px;background:#10151d;color:#e8edf5}h1{font-size:28px}.card{background:#1b2532;border:1px solid #344254;border-radius:12px;padding:16px;margin:12px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>Autonomous Company</h1><p class="muted">Persistent multi-agent operating system · owner controls capital</p><div class="card"><h2 id="state">Loading…</h2><div id="task"></div><div id="cycle" class="muted"></div></div><p>Local checks use Daycrew counts. Bounty proposal and delivery drafts are prepared for owner review and listed at <a href="/api/drafts" style="color:#80b7ff">/api/drafts</a>. No buyer contact or real trades.</p><h2>New Life · Employment</h2><div class="card"><div id="nl-status">Loading employment pipeline…</div><div id="nl-sources" class="muted"></div></div><div id="nl-jobs"></div>
-<div class="card"><h3>Application answers — tap to copy</h3><div id="nl-answers">Loading answers…</div></div>
+ return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Autonomous Company</title><style>body{font:16px system-ui;max-width:900px;margin:30px auto;padding:0 16px;background:#10151d;color:#e8edf5}h1{font-size:28px}.card{background:#1b2532;border:1px solid #344254;border-radius:12px;padding:16px;margin:12px 0}.muted{color:#a8b5c7}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>Autonomous Company</h1><p class="muted">Persistent multi-agent operating system · owner controls capital</p><div class="card"><h2 id="state">Loading…</h2><div id="task"></div><div id="cycle" class="muted"></div></div><p>Local checks use Daycrew counts. Bounty proposal and delivery drafts are prepared for owner review and listed at <a href="/api/drafts" style="color:#80b7ff">/api/drafts</a>. No buyer contact or real trades.</p><div class="card"><h2>New Life · Employment</h2><a href="/new-life" style="color:#96f2d0;font-weight:bold">Open national search, budget and application tracker →</a><p id="nl-status" class="muted"></p></div>
 <script>
-async function loadAnswers(){
-  try{
-    const d=await(await fetch("/api/new-life/answers")).json();
-    document.getElementById("nl-answers").innerHTML=(d.answers||[]).map((a,i)=>
-      '<div style="margin:12px 0"><b>'+nlEsc(a.question)+'</b><p>'+nlEsc(a.answer)+'</p>'+
-      '<button onclick="navigator.clipboard.writeText('+JSON.stringify(a.answer)+');this.textContent=\'Copied ✓\'">Copy answer</button></div>'
-    ).join("")||"No answers yet.";
-  }catch(e){document.getElementById("nl-answers").textContent="Answers unavailable: "+e.message;}
-}
-loadAnswers();
-</script>
-<h3>Application drafts</h3><div id="nl-apps"></div><h2>Collaboration drafts</h2><div id="drafts"></div><h2>Agent team</h2><div id="team"></div><h2>Activity log</h2><div id="events"></div><script>async function refresh(){let d=await(await fetch('/api/status')).json();let s=d.status;document.getElementById('state').textContent=s.state;document.getElementById('task').textContent=s.current_task;document.getElementById('cycle').textContent='Cycle '+s.cycle+' · Last cycle '+(s.last_cycle||'not completed')+(s.last_error?' · Error: '+s.last_error:'');document.getElementById('drafts').innerHTML=(d.collaboration.recent_drafts||[]).map(x=>'<div class="card"><b>'+x.kind+' · '+(x.title||x.bounty_id)+'</b><p class="muted">'+x.provider+' · '+(x.posted?'sent to Staging':'not yet accepted by Staging')+'</p></div>').join('')||'<p class="muted">No drafts yet.</p>';document.getElementById('team').innerHTML=Object.entries(d.team).map(([k,v])=>'<div class="card"><b>'+k+'</b><p>'+v+'</p></div>').join('');document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2).replaceAll("&","&amp;").replaceAll("<","&lt;")+'</pre></div>').join('')}refresh();setInterval(refresh,10000)</script><script>
-const nlEsc = value => String(value === null || value === undefined ? "" : value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 async function refreshNewLife(){
-  try {
-    const results = await Promise.all([
-      fetch("/api/new-life/status").then(r=>r.json()),
-      fetch("/api/new-life/opportunities?limit=20").then(r=>r.json()),
-      fetch("/api/new-life/applications").then(r=>r.json()),
-      fetch("/api/new-life/sources").then(r=>r.json())
-    ]);
-    const s=results[0], jobs=results[1], apps=results[2], sources=results[3];
-    document.getElementById("nl-status").textContent=s.opportunities+" opportunities stored · "+Object.entries(s.applications||{}).map(x=>x[0]+": "+x[1]).join(" · ");
-    document.getElementById("nl-sources").textContent=(sources.sources||[]).map(x=>x.source+": "+x.last_result+" ("+x.records+" records)").join(" · ");
-    document.getElementById("nl-jobs").innerHTML=(jobs.opportunities||[]).map(x=>{
-      const link=(x.url||"").startsWith("https://") || (x.url||"").startsWith("http://") ? x.url : "#";
-      const pay=x.salary_max ? "$"+Number(x.salary_min||x.salary_max).toLocaleString()+"–$"+Number(x.salary_max).toLocaleString()+" / "+nlEsc(x.salary_period) : "Pay undisclosed";
-      return '<div class="card"><b>'+nlEsc(x.title)+'</b> — '+nlEsc(x.company)+'<p class="muted">'+nlEsc(x.location)+' · '+pay+' · Score '+nlEsc(x.score)+'/100</p><p>'+nlEsc((x.reasons||[]).slice(0,3).join(" · "))+'</p><a style="color:#80b7ff" href="'+nlEsc(link)+'" target="_blank" rel="noopener">View original listing</a> · <button onclick="makeNewLifeDraft('+Number(x.id)+')">Prepare application draft</button></div>';
-    }).join("") || '<p class="muted">No opportunities imported yet.</p>';
-    document.getElementById("nl-apps").innerHTML=(apps.applications||[]).map(x=>'<div class="card"><b>'+nlEsc(x.title)+' · '+nlEsc(x.company)+'</b><p class="muted">'+nlEsc(x.status)+'</p><details><summary>Review draft</summary><pre>'+nlEsc(x.draft)+'</pre></details></div>').join("") || '<p class="muted">No application drafts yet.</p>';
-  } catch(error) { document.getElementById("nl-status").textContent="Employment data temporarily unavailable: "+error.message; }
+ const label=document.getElementById('nl-status');
+ try {
+  const d=await(await fetch('/api/new-life/board')).json(), f=d.regional;
+  label.textContent=f ? f.regions.length+' of 7 regions searched · Scout report '+new Date(f.as_of).toLocaleString()+' · '+d.engine : 'Waiting for a regional report';
+ } catch(e){label.textContent='Regional report unavailable';}
 }
-async function makeNewLifeDraft(id){
-  const response=await fetch("/api/new-life/opportunities/"+id+"/draft",{method:"POST"});
-  const result=await response.json();
-  alert(result.notice||"Draft prepared");
-  await refreshNewLife();
-}
-refreshNewLife();
-setInterval(refreshNewLife,60000);
-</script></body></html>"""
+refreshNewLife();setInterval(refreshNewLife,60000);
+</script><h2>Collaboration drafts</h2><div id="drafts"></div><h2>Agent team</h2><div id="team"></div><h2>Activity log</h2><div id="events"></div><script>function esc(x){const n=document.createElement("span");n.textContent=String(x||"");return n.innerHTML}
+async function refresh(){let d=await(await fetch('/api/status')).json();let s=d.status;document.getElementById('state').textContent=s.state;document.getElementById('task').textContent=s.current_task;document.getElementById('cycle').textContent='Cycle '+s.cycle+' · Last cycle '+(s.last_cycle||'not completed')+(s.last_error?' · Error: '+s.last_error:'');document.getElementById('drafts').innerHTML=(d.collaboration.recent_drafts||[]).map(x=>'<div class="card"><b>'+esc(x.kind)+' · '+esc(x.title||x.bounty_id)+'</b><p class="muted">'+esc(x.provider)+' · '+(x.posted?'sent to Staging':'not yet accepted by Staging')+'</p></div>').join('')||'<p class="muted">No drafts yet.</p>';document.getElementById('team').innerHTML=Object.entries(d.team).map(([k,v])=>'<div class="card"><b>'+k+'</b><p>'+v+'</p></div>').join('');document.getElementById('events').innerHTML=d.events.map(e=>'<div class="card"><b>'+e.role+' · '+e.event+'</b><p class="muted">'+e.time+'</p><pre>'+JSON.stringify(e.detail,null,2).replaceAll("&","&amp;").replaceAll("<","&lt;")+'</pre></div>').join('')}refresh();setInterval(refresh,10000)</script></body></html>"""

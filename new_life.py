@@ -1,11 +1,21 @@
 """New Life employment intake, scoring and application-draft API."""
 import os, json, sqlite3, httpx, re
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Depends
+import nl_store as store
 from pydantic import BaseModel, Field
 
 DB=os.getenv("DATABASE_PATH","/data/agent.db")
-router=APIRouter(prefix="/api/new-life",tags=["New Life"])
+def owner_secret():
+    return os.getenv("NL_OWNER_TOKEN","")
+
+def require_owner(request:Request):
+    secret=owner_secret()
+    token=request.headers.get("authorization","").removeprefix("Bearer ")
+    if not secret or not store.verify_session(secret, token):
+        raise HTTPException(401,"Sign in to New Life first.")
+
+router=APIRouter(prefix="/api/new-life",tags=["New Life"],dependencies=[Depends(require_owner)])
 def stamp(): return datetime.now(timezone.utc).isoformat()
 def conn():
     os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
@@ -29,7 +39,7 @@ def conn():
       "target_roles":["painting estimator","estimating assistant","takeoff assistant","project coordinator","production coordinator","facilities technician","maintenance technician","operations associate","customer support","paid trainee"],
       "location_preference":"United States nationwide; relocation considered","housing_preferred":True,"remote_preferred":True,"minimum_annual_salary_usd":None,"resume_text":"","full_name":"","email":"","phone":"","city":"","state":"","work_history":"","education":"","drivers_license":"","authorized_to_work_us":""}
       c.execute("INSERT INTO nl_profile VALUES(1,?,?)",(json.dumps(p),stamp()))
-    c.commit(); return c
+    c.commit(); store.ensure_schema(c); return c
 def profile(c):
     return json.loads(c.execute("SELECT data FROM nl_profile WHERE id=1").fetchone()["data"])
 def annual(j):
@@ -118,7 +128,7 @@ def status():
       jobs=c.execute("SELECT COUNT(*) FROM nl_jobs").fetchone()[0]
       apps={r["status"]:r["n"] for r in c.execute("SELECT status,COUNT(*) n FROM nl_apps GROUP BY status")}
       return {"division":"New Life Employment Acquisition","ready":True,"opportunities":jobs,"applications":apps,
-      "job_ingestion":"Scheduled public Jobicy USA-remote and Remotive remote feeds; inspect /api/new-life/sources for sync health",
+      "job_ingestion":"Regional scout and separate Jobicy and Remotive feeds. Use /new-life for ranked matches.",
       "safety":"Application drafts require owner review; no automatic submission"}
     finally:c.close()
 
@@ -233,6 +243,7 @@ def _remotive_record(item):
     salary=item.get("salary") or ""
     nums=re.findall(r"\d[\d,]*(?:\.\d+)?",str(salary))
     values=[float(x.replace(",","")) for x in nums]
+    if re.search(r"\d\s*[kK]\b|[€£]|\b(?:GBP|EUR|CAD)\b",str(salary)): values=[]
     return {
       "external_id":"remotive:"+str(item.get("id") or item.get("url") or title+company),
       "title":title,"company":company,
@@ -240,7 +251,7 @@ def _remotive_record(item):
       "url":item.get("url") or "https://remotive.com","source":"Remotive",
       "description":re.sub("<[^>]+>"," ",str(desc))[:12000],
       "salary_min":min(values) if values else None,"salary_max":max(values) if values else None,
-      "salary_period":"hour" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per hour","hourly","/hour","/hr"]) else "week" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per week","weekly","/week"]) else "month" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per month","monthly","/month"]) else "year" if any(x in (str(salary)+" "+str(desc)).lower() for x in ["per year","annually","annual salary","yearly","/year"]) else "unknown","housing":any(x in str(desc).lower() for x in ["employee housing","staff housing","housing provided","accommodation provided","company housing","on-site housing"]),"relocation":any(x in str(desc).lower() for x in ["relocation assistance","relocation package","relocation support","relocation provided"]),"remote":any(x in str(item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
+      "salary_period":"hour" if any(x in str(salary).lower() for x in ["per hour","hourly","/hour","/hr"]) else "week" if any(x in str(salary).lower() for x in ["per week","weekly","/week"]) else "month" if any(x in str(salary).lower() for x in ["per month","monthly","/month"]) else "year" if any(x in str(salary).lower() for x in ["per year","annually","annual salary","yearly","/year"]) else "unknown","housing":any(x in str(desc).lower() for x in ["employee housing","staff housing","housing provided","accommodation provided","company housing","on-site housing"]),"relocation":any(x in str(desc).lower() for x in ["relocation assistance","relocation package","relocation support","relocation provided"]),"remote":any(x in str(item.get("candidate_required_location") or "").lower() for x in ["usa","united states","north america","worldwide","anywhere","global"]),
       "employment_type":str(item.get("job_type") or "remote")
     }
 
@@ -265,6 +276,9 @@ async def discover_public_jobs(force=False):
     c.execute("""CREATE TABLE IF NOT EXISTS nl_source_runs(
       source TEXT PRIMARY KEY,last_run TEXT NOT NULL,last_result TEXT,records INTEGER DEFAULT 0,error TEXT)""")
     c.commit()
+    if store.get_state(c,"engine","running")=="paused":
+        c.close()
+        return {"inserted_or_updated":0,"sources":{},"paused":True}
     p=profile(c)
     summary={"inserted_or_updated":0,"sources":{}}
     async with httpx.AsyncClient(timeout=25,headers={"User-Agent":"NewLifeEmploymentScout/1.0"}) as client:
@@ -283,7 +297,7 @@ async def discover_public_jobs(force=False):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
-            salary_min=excluded.salary_min,salary_max=excluded.salary_max,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,salary_period=excluded.salary_period,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
             reasons=excluded.reasons,updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
              j["salary_min"],j["salary_max"],j["salary_period"],int(j["housing"]),int(j["relocation"]),int(j["remote"]),j["employment_type"],score,json.dumps(reasons),t,t))
@@ -309,7 +323,7 @@ async def discover_public_jobs(force=False):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?,?)
             ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
             location=excluded.location,url=excluded.url,description=excluded.description,
-            salary_min=excluded.salary_min,salary_max=excluded.salary_max,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
+            salary_min=excluded.salary_min,salary_max=excluded.salary_max,salary_period=excluded.salary_period,housing=excluded.housing,relocation=excluded.relocation,remote=excluded.remote,employment_type=excluded.employment_type,score=excluded.score,
             reasons=excluded.reasons,updated_at=excluded.updated_at""",
             (j["external_id"],j["title"],j["company"],j["location"],j["url"],j["source"],j["description"],
              j["salary_min"],j["salary_max"],j["salary_period"],int(j["housing"]),int(j["relocation"]),int(j["remote"]),j["employment_type"],score,json.dumps(reasons),t,t))
@@ -334,7 +348,7 @@ def source_status():
       c.execute("""CREATE TABLE IF NOT EXISTS nl_source_runs(
         source TEXT PRIMARY KEY,last_run TEXT NOT NULL,last_result TEXT,records INTEGER DEFAULT 0,error TEXT)""")
       rows=[dict(r) for r in c.execute("SELECT * FROM nl_source_runs ORDER BY source")]
-      return {"sources":rows,"available_connectors":["Jobicy public USA remote jobs","Remotive public remote jobs"],
+      return {"sources":rows,"available_connectors":["Regional scout","Jobicy public USA remote jobs","Remotive public remote jobs"],
               "limits":{"jobicy":"No more than one sync per hour; source attribution/link preserved","remotive":"At most four API pulls per day; source attribution/link preserved"},
               "not_connected":["USAJOBS (requires free API key and registered email)","Adzuna (requires app ID and API key)"]}
     finally:c.close()

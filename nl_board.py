@@ -1,0 +1,331 @@
+"""Public vacancy sync and private New Life workspace on the existing volume."""
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+
+import new_life as nl
+import nl_store as store
+
+FINDER = "https://new-life-finder-production.up.railway.app/"
+FILLER = "https://newlifefiller-production.up.railway.app"
+FEED = "https://raw.githubusercontent.com/maximperry101-svg/New-life-finder/regional-feed/openings.json"
+REGIONS = {"MW", "TX", "SE", "NE", "RM", "PAC", "AK"}
+PUBLIC_FIELDS = set(("id region title employer location url source checked state pay housing terms requirements "
+                     "full_time permanent training payroll_rent specialty hours rent fees parking start deadline end housing_url").split())
+router = APIRouter()
+private = APIRouter(prefix="/api/new-life/owner", dependencies=[Depends(nl.require_owner)])
+sync_lock = asyncio.Lock()
+
+
+def db():
+    c=nl.conn()
+    c.execute("""CREATE TABLE IF NOT EXISTS nl_saved (
+        k TEXT PRIMARY KEY, decision TEXT, job TEXT, packet TEXT, updated TEXT,
+        submitted TEXT, receipt TEXT, prepared TEXT)""")
+    c.commit()
+    return c
+
+
+def seal(data):
+    return store._fernet().encrypt(json.dumps(data).encode()).decode()
+
+
+def unseal(data):
+    return json.loads(store._fernet().decrypt(data.encode())) if data else None
+
+
+async def filler(method, path, data=None):
+    key = os.getenv("NL_FILL_TOKEN")
+    if not key:
+        raise HTTPException(503, "Filler connection is not configured.")
+    try:
+        async with httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
+            response = await client.request(method, FILLER+"/internal/"+path,
+                headers={"Authorization":"Bearer "+key}, json=data)
+            response.raise_for_status()
+            return response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "Filler unavailable. Your saved drafts are still here.")
+
+
+async def current_profile(c):
+    p=store.load_private_profile(c)
+    if not p:
+        p=await filler("GET","profile")
+        if not p.get("applicant") or not p.get("resume"):
+            raise HTTPException(503,"Private profile is not loaded.")
+        if not store.load_private_profile(c):
+            store.save_private_profile(c,p)
+        p=store.load_private_profile(c)
+    return p
+
+
+def public_snapshot(data):
+    if data.get("version")!=1 or not isinstance(data.get("jobs"),list) or len(data["jobs"])>120:
+        raise ValueError("invalid feed")
+    ts=datetime.fromisoformat(data["as_of"].replace("Z","+00:00"))
+    if ts.tzinfo is None or ts > datetime.now(timezone.utc)+timedelta(minutes=10):
+        raise ValueError("bad timestamp")
+    if not isinstance(data.get("regions"),list) or not set(data["regions"])<=REGIONS:
+        raise ValueError("invalid region")
+    rows={}
+    for item in data["jobs"]:
+        if not isinstance(item,dict) or not re.fullmatch("[a-z0-9-]{1,100}",str(item.get("id") or "")):
+            raise ValueError("invalid record")
+        if item.get("state") not in ("listed","check","closed") or item.get("region") not in REGIONS:
+            raise ValueError("invalid listing")
+        if not all(isinstance(item.get(k),str) and item[k].strip() for k in ("title","employer","location","checked","url")):
+            raise ValueError("incomplete listing")
+        if not item["url"].startswith("https://") or item["id"] in rows:
+            raise ValueError("bad url or duplicate")
+        rows[item["id"]]={k:item[k] for k in PUBLIC_FIELDS if k in item}
+    return {"version":1,"regions":list(dict.fromkeys(data["regions"])),"as_of":data["as_of"],"jobs":list(rows.values())}
+
+
+def ingest(c, payload):
+    feed=public_snapshot(payload)
+    old=store.get_state(c,"public_feed")
+    if old and datetime.fromisoformat(json.loads(old)["as_of"])>datetime.fromisoformat(feed["as_of"]):
+        raise ValueError("older snapshot")
+    now=store.now()
+    with c:
+        c.execute("UPDATE nl_jobs SET status='expired' WHERE external_id LIKE 'regional:%' AND status='new'")
+        for j in feed["jobs"]:
+            pay=j.get("pay") or [None,None]
+            if len(pay)!=2: raise ValueError("invalid pay")
+            status="closed" if j["state"]=="closed" else "new"
+            desc=" ".join(str(j.get(k) or "") for k in ("terms","requirements","housing"))
+            c.execute("""INSERT INTO nl_jobs(external_id,title,company,location,url,source,description,salary_min,
+                     salary_max,salary_period,housing,employment_type,created_at,updated_at,status)
+                     VALUES(?,?,?,?,?,'Regional scout',?,?,?,'hour',?,?,?,?,?)
+                     ON CONFLICT(external_id) DO UPDATE SET title=excluded.title,company=excluded.company,
+                     location=excluded.location,url=excluded.url,description=excluded.description,
+                     salary_min=excluded.salary_min,salary_max=excluded.salary_max,housing=excluded.housing,
+                     employment_type=excluded.employment_type,updated_at=excluded.updated_at,
+                     status=CASE WHEN nl_jobs.status IN ('expired','new','closed') THEN excluded.status ELSE nl_jobs.status END""",
+                     ("regional:"+j["id"],j["title"],j["employer"],j["location"],j["url"],desc,
+                      pay[0],pay[1],int(bool(j.get("housing"))), "full-time" if j.get("full_time") else "",now,now,status))
+        c.execute("INSERT OR REPLACE INTO nl_state VALUES('public_feed',?)",(json.dumps(feed),))
+        c.execute("INSERT OR REPLACE INTO nl_state VALUES('last_sync',?)",(now,))
+    return len(feed["jobs"])
+
+
+async def fetch_feed():
+    async with httpx.AsyncClient(timeout=15,headers={"User-Agent":"NewLifeBoard/4"}) as client:
+        r=await client.get(FEED)
+        r.raise_for_status()
+        if len(r.content)>2_000_000: raise ValueError("oversize")
+        return r.json()
+
+
+async def check_filler(c):
+    # Validate the authenticated path, including the renderer, without recording an application.
+    p=await current_profile(c)
+    probe=await filler("POST","packet",{"title":"Connectivity check","company":"Local preview","profile":p})
+    if not probe.get("resume") or not probe.get("letter") or probe.get("status")!="draft":
+        raise ValueError("packet")
+    store.set_state(c,"filler_ok",store.now())
+
+
+async def sync_once():
+    async with sync_lock:
+        with closing(db()) as c:
+            if store.get_state(c,"engine","running")!="running":
+                return
+            store.recover_stale(c)
+            for kind,seconds in (("regional",600),("filler",1800)):
+                last=store.get_state(c,"run_"+kind,"0")
+                if time.time()-float(last)>=seconds:
+                    if store.enqueue(c,kind,dedupe_key="board:"+kind):
+                        store.set_state(c,"run_"+kind,str(time.time()))
+            for _ in range(2):
+                task=store.claim(c,"newlife",["regional","filler"])
+                if not task: break
+                kind=task["kind"]
+                try:
+                    n=0
+                    if kind=="regional":
+                        n=ingest(c,await fetch_feed())
+                    else:
+                        await check_filler(c)
+                    nl._source_record(c,kind,"ok",n)
+                    store.complete(c,task["id"],{"records":n})
+                except Exception as exc:
+                    c.rollback()
+                    err=type(exc).__name__
+                    nl._source_record(c,kind,"error",0,err)
+                    store.fail(c,task,err)
+            store.heartbeat(c,"newlife","recruiter","waiting")
+            c.execute("DELETE FROM nl_tasks WHERE kind IN ('regional','filler') AND status IN ('done','failed') AND updated_at<?",
+                      ((datetime.now(timezone.utc)-timedelta(days=14)).isoformat(),))
+            c.commit()
+
+
+async def loop():
+    # Deliberately independent of company AI, trading and collaboration cycles.
+    while True:
+        try:
+            await sync_once()
+        except Exception as exc:
+            print("New Life sync:", type(exc).__name__,flush=True)
+        await asyncio.sleep(60)
+
+
+@router.get("/new-life")
+def redirect():
+    return RedirectResponse(FINDER)
+
+
+@router.get("/api/new-life/board")
+def board():
+    with closing(db()) as c:
+        feed=json.loads(store.get_state(c,"public_feed","null"))
+        # No private application state, profile, reasons, manual entries or credentials.
+        sources=[dict(r) for r in c.execute("SELECT source,last_result,last_run,records FROM nl_source_runs WHERE source IN ('regional','jobicy','remotive','filler')")]
+        rows=c.execute("""SELECT title,company,location,url,source,substr(description,1,1800) description,
+                           salary_min,salary_max,salary_period,employment_type,updated_at
+                       FROM nl_jobs WHERE (external_id LIKE 'jobicy:%' OR external_id LIKE 'remotive:%')
+                       AND remote=1 AND status NOT IN ('expired','closed') AND updated_at>=?
+                       ORDER BY updated_at DESC LIMIT 500""",((datetime.now(timezone.utc)-timedelta(days=2)).isoformat(),))
+        remote=[dict(r) for r in rows if re.match(r"^https://(?:www\.)?(jobicy|remotive)\.com/",r["url"] or "")]
+        return {"version":2,"regional":feed, "remote":remote, "sources":sources,
+                "synced_at":store.get_state(c,"last_sync"),"filler_checked":store.get_state(c,"filler_ok"),
+                "engine":store.get_state(c,"engine","running")}
+
+
+class Login(BaseModel):
+    code: str=Field(min_length=1,max_length=512)
+
+
+@router.post("/api/new-life/login")
+async def login(body: Login):
+    secret=nl.owner_secret()
+    if not secret: raise HTTPException(503,"Sign-in not configured")
+    await asyncio.sleep(.4)
+    code=body.code.strip()
+    digest=hashlib.sha256(code.encode()).hexdigest()
+    allowed=False
+    if hmac.compare_digest(digest, os.getenv("NL_PAIR_HASH","")) and time.time()<int(os.getenv("NL_PAIR_UNTIL","0")):
+        with closing(db()) as c:
+            cur=c.execute("INSERT OR IGNORE INTO nl_state VALUES(?,?)", ("paired:"+digest,store.now()))
+            c.commit()
+            allowed=cur.rowcount==1
+    elif len(code)>=8:
+        allowed=(await filler("POST","check",{"code":code})).get("ok") is True
+    if not allowed: raise HTTPException(401,"Invalid or already used. Use your Filler worker token to sign in again.")
+    return {"session":store.sign_session(secret,ttl=30*86400)}
+
+
+@private.get("/workspace")
+def workspace():
+    with closing(db()) as c:
+        saved=[]
+        for r in c.execute("SELECT * FROM nl_saved ORDER BY updated DESC"):
+            saved.append({"key":r["k"],"status":r["decision"],"date":r["updated"],"job":unseal(r["job"]),
+                          "has_packet":bool(r["packet"]), "submitted":r["submitted"]})
+        previous=[dict(r) for r in c.execute("""SELECT j.title,j.company,j.location,j.url,a.draft,a.status FROM nl_apps a
+                                  JOIN nl_jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC LIMIT 50""")]
+        return {"saved":saved,"legacy":previous,"answers":nl.ANSWERS,"engine":store.get_state(c,"engine","running")}
+
+
+@private.get("/profile")
+async def read_profile():
+    with closing(db()) as c:
+        return await current_profile(c)
+
+
+@private.put("/profile")
+async def edit_profile(body: dict):
+    with closing(db()) as c:
+        p=await current_profile(c)
+        for k,val in body.items():
+            if k in ("first_name","last_name","email","phone","current_city","current_state","education"):
+                p["applicant"][k]=str(val).strip()[:200]
+            if k=="professional_summary": p["resume"][k]=str(val).strip()[:2000]
+        store.save_private_profile(c,p)
+        return {"saved":True}
+
+
+@private.post("/engine")
+def control(body: dict):
+    if body.get("action") not in ("running","paused"):
+        raise HTTPException(400,"Choose running or paused")
+    with closing(db()) as c:
+        store.set_state(c,"engine",body["action"])
+        if body["action"]=="running": store.set_state(c,"run_regional","0")
+    return {"engine":body["action"]}
+
+
+class Choice(BaseModel):
+    key: str=Field(min_length=1,max_length=600)
+    job: dict=Field(default_factory=dict)
+    status: str=""
+    confirmation: str=Field(default="",max_length=500)
+
+
+def valid_job(b):
+    if len(json.dumps(b.job))>60000 or not all(isinstance(b.job.get(k),str) and 0<len(b.job[k].strip())<=300 for k in ("title","company")):
+        raise HTTPException(422,"Enter a job title and employer.")
+    if b.job.get("url") and not str(b.job["url"]).startswith("https://"):
+        raise HTTPException(422,"Use an HTTPS employer link.")
+
+
+def save(c, b, packet=None):
+    valid_job(b)
+    if b.status not in ("Maybe","No","Saved","Draft","Applied","Interview","Rejected","Offer","New"):
+        raise HTTPException(422,"Unknown decision")
+    t=store.now()
+    c.execute("BEGIN IMMEDIATE")
+    row=c.execute("SELECT * FROM nl_saved WHERE k=?",(b.key,)).fetchone()
+    submitted=row["submitted"] if row else None
+    receipt=row["receipt"] if row else None
+    if b.status=="Applied" and not submitted:
+        if not b.confirmation.strip(): raise HTTPException(422,"Enter the employer confirmation first.")
+        day,week=[(datetime.now(timezone.utc)-timedelta(days=n)).isoformat() for n in (1,7)]
+        if any(c.execute("SELECT count(*) FROM nl_saved WHERE submitted>=?",(since,)).fetchone()[0]>=cap
+               for since,cap in ((day,10),(week,50))):
+            raise HTTPException(409,"Application limit reached. Review existing applications first.")
+        submitted,receipt=t,seal(b.confirmation.strip())
+    status=row["decision"] if packet and row and (submitted or row["decision"] in ("Interview","Offer","Rejected")) else b.status
+    c.execute("""INSERT INTO nl_saved VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET
+          decision=excluded.decision,job=excluded.job,packet=coalesce(excluded.packet,nl_saved.packet),
+          updated=excluded.updated,submitted=excluded.submitted,receipt=excluded.receipt,prepared=coalesce(excluded.prepared,nl_saved.prepared)""",
+          (b.key,status,seal(b.job),seal(packet) if packet else None,t,submitted,receipt,t if packet else None))
+    c.commit()
+    return {"status":status,"key":b.key}
+
+
+@private.post("/decision")
+def decision(body: Choice):
+    with closing(db()) as c:
+        return save(c,body)
+
+
+@private.post("/packet")
+async def prepare(body: Choice):
+    with closing(db()) as c:
+        if not body.job:
+            row=c.execute("SELECT packet FROM nl_saved WHERE k=?",(body.key,)).fetchone()
+            if not row or not row["packet"]: raise HTTPException(404,"Draft not found.")
+            return unseal(row["packet"])
+        valid_job(body)
+        p=await current_profile(c)
+        data={k:str(body.job.get(k) or "")[:300] for k in ("title","company","location")}
+        data["description"]=str(body.job.get("description") or "")[:16000]
+        packet=await filler("POST","packet",{**data,"profile":p})
+        if not packet.get("resume") or not packet.get("letter"):
+            raise HTTPException(502,"Incomplete Filler response.")
+        body.status="Draft"
+        save(c,body,packet)
+        return packet

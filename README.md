@@ -17,16 +17,14 @@ The service never places live trades, spends funds, purchases ads, or creates ex
 
 ## New Life employment division
 
-The New Life API is integrated into the FastAPI service:
-
-- `GET /api/new-life/status` — opportunity and application counts, plus connector status.
-- `GET /api/new-life/profile` / `PUT /api/new-life/profile` — inspect and update the applicant profile.
-- `POST /api/new-life/opportunities` — ingest a job record from a connected job-board adapter or manual review.
-- `GET /api/new-life/opportunities` — rank opportunities by transparent fit, compensation, housing, relocation and remote-work signals.
-- `POST /api/new-life/opportunities/{id}/draft` — prepare an application draft.
-- `GET /api/new-life/applications` — review drafts and approval status.
-- `POST /api/new-life/applications/{id}/approve` — record owner approval; this does not submit the application.
-
-Opportunity records persist in the existing SQLite database. The initial profile reflects the applicant's stated painting, field-services, crew-coordination and estimating experience and can be edited through the profile endpoint. Confirm all personal details and qualifications before using a draft.
-
-**Current limitation:** the intake and ranking API is implemented, but live job-board discovery connectors are not yet configured. No applications are submitted automatically. A future connector must respect each job board's terms and rate limits and must send candidates through the same ranking and approval flow.
+Open /new-life for Finder. The company stores the last valid regional report, source runs,
+encrypted profile and encrypted decisions/drafts on the existing /data volume. /api/new-life/board
+returns only public scout and remote vacancy fields. The regional worker runs independently of
+company tasks. The upstream regional-feed branch is maintained by two scheduled searches.
+A short-lived pairing code or the Filler worker token signs in through Finder.
+Set independent secrets NL_OWNER_TOKEN (session signing), NL_ENCRYPTION_KEY (keep stable for
+the volume), NL_FILL_TOKEN (also on Filler). NL_PAIR_HASH is a one-use SHA256 code digest with
+NL_PAIR_UNTIL in Unix seconds. Filler is the initial private profile source. Never commit personal
+profiles, credentials or the database. Keep backups private. All owner routes require a signed session.
+Review and submit on the employer site. No message or application is sent by the New Life API.
+Run python -m unittest discover -s tests with requirements installed.

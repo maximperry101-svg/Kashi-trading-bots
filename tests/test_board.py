@@ -1,0 +1,67 @@
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import patch, AsyncMock
+from fastapi.testclient import TestClient
+import new_life as nl
+import nl_board as b
+import nl_store as store
+from main import app
+
+JOB={"id":"sample","employer":"Lodge","title":"Crew","location":"A, UT","url":"https://example.org/job",
+     "state":"listed","checked":"2026-12-24","region":"RM","pay":[20,22],"housing":"Bunkhouse","email":"never"}
+FEED={"version":1,"regions":["RM"],"as_of":"2026-12-24T22:23:54Z","jobs":[JOB]}
+
+class Board(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        env=patch.dict(os.environ,NL_OWNER_TOKEN="session-test",NL_ENCRYPTION_KEY="storage-test",
+                      NL_PAIR_HASH=hashlib.sha256(b"single-use").hexdigest(),NL_PAIR_UNTIL=str(int(time.time())+60))
+        env.start();self.addCleanup(env.stop)
+        path=patch.object(nl,"DB",d.name+"/new.db");path.start();self.addCleanup(path.stop)
+        self.client=TestClient(app)
+        self.auth={"Authorization":"Bearer "+store.sign_session(nl.owner_secret())}
+        self.c=b.db(); self.addCleanup(self.c.close)
+    def test_import_and_closed(self):
+        b.ingest(self.c,FEED)
+        b.ingest(self.c,FEED)
+        row=self.c.execute("SELECT * FROM nl_jobs").fetchall()
+        self.assertEqual(len(row),1)
+        self.assertEqual(row[0]["salary_period"],"hour")
+        self.assertNotIn("never",json.dumps(b.board()))
+        with self.assertRaises(ValueError): b.ingest(self.c,{**FEED,"jobs":[JOB,JOB]})
+        self.assertEqual(len(b.board()["regional"]["jobs"]),1)
+        b.ingest(self.c,{**FEED,"jobs":[]})
+        self.assertEqual(self.c.execute("SELECT status FROM nl_jobs").fetchone()[0],"expired")
+    def test_pair_once(self):
+        for path in ("applications","profile","opportunities","owner/workspace","owner/profile"):
+            self.assertEqual(self.client.get("/api/new-life/"+path).status_code,401)
+        for code in (200,401):
+            r=self.client.post("/api/new-life/login",json={"code":"single-use"})
+            self.assertEqual(r.status_code,code)
+            if code==200:self.assertTrue(store.verify_session(nl.owner_secret(),r.json()["session"]))
+    def test_draft_tracker(self):
+        p={"applicant":{"first_name":"PrivatePerson"},"resume":{"skills":["Painting"]}}
+        store.save_private_profile(self.c,p)
+        job={"key":"1","job":{"title":"Crew","company":"Camp","url":"https://example.org"}}
+        prefix="/api/new-life/owner/"
+        with patch.object(b,"filler",AsyncMock(return_value={"resume":"PrivatePerson","letter":"Hi","status":"draft"})):
+            r=self.client.post(prefix+"packet",json=job,headers=self.auth)
+            self.assertEqual(r.json()["status"],"draft")
+        self.assertNotIn("PrivatePerson",self.c.execute("SELECT packet FROM nl_saved").fetchone()[0])
+        self.assertNotIn("PrivatePerson",self.client.get("/api/new-life/board").text)
+        self.assertEqual(self.client.post(prefix+"decision",headers=self.auth,json={**job,"status":"Applied"}).status_code,422)
+        self.assertEqual(self.client.post(prefix+"decision",headers=self.auth,json={**job,"status":"Maybe"}).status_code,200)
+        self.assertEqual(self.client.get(prefix+"workspace",headers=self.auth).json()["saved"][0]["status"],"Maybe")
+        self.assertEqual(self.client.post(prefix+"packet",headers=self.auth,json={"key":"1"}).json()["resume"],"PrivatePerson")
+    def test_stalled_feed_retained(self):
+        b.ingest(self.c,FEED)
+        with patch.object(b,"fetch_feed",AsyncMock(side_effect=ValueError())),patch.object(b,"check_filler",AsyncMock()):
+            asyncio.run(b.sync_once())
+        self.assertTrue(b.board()["regional"]["jobs"])
+        self.assertEqual(self.c.execute("SELECT status FROM nl_tasks WHERE kind='regional'").fetchone()[0],"queued")
