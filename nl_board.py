@@ -494,3 +494,27 @@ async def prepare(body: Choice):
         body.status="Draft"
         save(c,body,packet)
         return packet
+
+
+class AnswerChoice(BaseModel):
+    job: dict
+    question: str = Field(min_length=1, max_length=500)
+
+
+@private.post("/answer")
+async def answer_question(body: AnswerChoice):
+    # The typed field stays private; do not record it or contact the employer.
+    with closing(db()) as c:
+        valid_job(body)
+        profile = await current_profile(c)
+        fields = {k: str(body.job.get(k) or "")[:300] for k in ("title", "company", "location")}
+        fields["description"] = str(body.job.get("description") or "")[:16000]
+        fields["remote"] = body.job.get("remote") is True
+        response = await filler("POST", "answer", {**fields, "profile": profile, "question": body.question})
+        if not isinstance(response, dict) or response.get("status") not in ("matched", "unknown", "sensitive"):
+            raise HTTPException(502, "Invalid Filler answer.")
+        status = response["status"]
+        value = response.get("value")
+        if status == "matched" and (not isinstance(value, str) or not value.strip() or len(value)>5000):
+            raise HTTPException(502, "Invalid Filler answer.")
+        return {"status": status, "value": value if status == "matched" else None}
