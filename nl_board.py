@@ -265,6 +265,15 @@ async def sync_once():
                         # Back off for five minutes after an exhausted check.
                         clock=CLOCKS[kind]
                         store.set_state(c,clock,str(time.time()-(300 if kind=="regional" else 1500)))
+            # This optional queue does not use the general-purpose AI worker.
+            selected=os.getenv("NL_PREPARE_IDS","").strip()
+            if selected:
+                try:
+                    created=await prepare_selected(c,selected)
+                    if created:print("New Life private form drafts prepared",created,flush=True)
+                except Exception as exc:
+                    c.rollback()
+                    print("New Life private form draft error",type(exc).__name__,flush=True)
             store.heartbeat(c,"newlife","recruiter","waiting")
             c.execute("DELETE FROM nl_tasks WHERE kind IN ('regional','filler') AND status IN ('done','failed') AND updated_at<?",
                       ((datetime.now(timezone.utc)-timedelta(days=14)).isoformat(),))
@@ -424,6 +433,55 @@ def decision(body: Choice):
         return save(c,body)
 
 
+async def render_private(c,job):
+    profile=await current_profile(c)
+    fields={k:str(job.get(k) or "")[:300] for k in ("title","company","location")}
+    fields["description"]=str(job.get("description") or "")[:16000]
+    fields["remote"]=job.get("remote") is True
+    packet=await filler("POST","packet",{**fields,"profile":profile})
+    if not packet.get("resume") or not packet.get("letter") or packet.get("status")!="draft":
+        raise HTTPException(502,"Incomplete Filler response.")
+    return packet
+
+
+async def prepare_selected(c,selection):
+    """Prepare private packets once for explicitly selected regional listing IDs."""
+    ids=list(dict.fromkeys(i.strip() for i in selection.split(",") if i.strip()))
+    if not ids or len(ids)>10 or any(not re.fullmatch(r"[a-z0-9-]{1,100}",i) for i in ids):
+        return 0
+    snapshot=json.loads(store.get_state(c,"public_feed","{}"))
+    rows={j["id"]:j for j in snapshot.get("jobs",[])}
+    today=datetime.now(ZoneInfo("America/Indiana/Indianapolis")).date()
+    total=0
+    for job_id in ids:
+        entry=rows.get(job_id)
+        if not entry or entry.get("state") not in ("listed","check"):continue
+        try:
+            checked=datetime.fromisoformat(entry["checked"]).date()
+            if not 0<=(today-checked).days<=7:continue
+            if any(entry.get(k) and datetime.fromisoformat(entry[k]).date()<today for k in ("deadline","end")):continue
+        except (ValueError,TypeError):continue
+        marker="prepared_regional:"+job_id
+        if store.get_state(c,marker):continue
+        job={k:entry[k].strip()[:300] for k in ("title","location")}
+        job["company"]=entry["employer"].strip()[:300]
+        key="|".join(job[k].lower() for k in ("title","company","location"))[:590]
+        if c.execute("SELECT 1 FROM nl_saved WHERE k=?",(key,)).fetchone():continue
+        # Keep archived drafts usable without keeping a stale application link or pay estimate.
+        job.update(key=key,id=job_id,external="form draft",checked=entry["checked"],
+                   description=" ".join(str(entry.get(k) or "") for k in ("terms","requirements"))[:4000])
+        packet=await render_private(c,job)
+        t=store.now()
+        with c:
+            # A user action during the network call always takes priority.
+            changed=c.execute("""INSERT OR IGNORE INTO nl_saved(k,decision,job,packet,updated,prepared)
+                              VALUES(?,?,?,?,?,?)""",(key,"Draft",seal(job),seal(packet),t,t)).rowcount
+            if changed:
+                c.execute("INSERT OR IGNORE INTO nl_state(key,value) VALUES(?,?)",(marker,t))
+                total+=1
+    return total
+
+
 @private.post("/packet")
 async def prepare(body: Choice):
     with closing(db()) as c:
@@ -432,13 +490,7 @@ async def prepare(body: Choice):
             if not row or not row["packet"]: raise HTTPException(404,"Draft not found.")
             return unseal(row["packet"])
         valid_job(body)
-        p=await current_profile(c)
-        data={k:str(body.job.get(k) or "")[:300] for k in ("title","company","location")}
-        data["description"]=str(body.job.get("description") or "")[:16000]
-        data["remote"]=body.job.get("remote") is True
-        packet=await filler("POST","packet",{**data,"profile":p})
-        if not packet.get("resume") or not packet.get("letter"):
-            raise HTTPException(502,"Incomplete Filler response.")
+        packet=await render_private(c,body.job)
         body.status="Draft"
         save(c,body,packet)
         return packet

@@ -119,3 +119,35 @@ class Board(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.import_tracking(self.c,json.dumps([d,{**d,"title":"Crew 2","receipt":""}]))
         self.assertFalse(b.workspace()["saved"])
+
+    def test_prepare_selected_is_private_and_idempotent(self):
+        from datetime import datetime
+        day=datetime.now(b.ZoneInfo("America/Indiana/Indianapolis")).date().isoformat()
+        b.ingest(self.c,{**FEED,"jobs":[{**JOB,"checked":day}]})
+        store.save_private_profile(self.c,{"applicant":{"first_name":"Demo"},"resume":{"skills":["Painting"]}})
+        draft={"status":"draft","resume":"Private resume","letter":"Private letter"}
+        with patch.object(b,"filler",AsyncMock(return_value=draft)) as render:
+            self.assertEqual(asyncio.run(b.prepare_selected(self.c,"missing")),0)
+            self.assertEqual(asyncio.run(b.prepare_selected(self.c,"sample,sample")),1)
+            self.assertEqual(asyncio.run(b.prepare_selected(self.c,"sample")),0)
+            self.assertEqual(render.await_count,1)
+        row=b.workspace()["saved"][0]
+        self.assertIsNone(row["submitted"])
+        self.assertTrue(row["has_packet"])
+        self.assertEqual(row["status"],"Draft")
+        self.assertEqual(row["key"],"crew|lodge|a, ut")
+        self.assertNotIn("Private resume",json.dumps(b.board()))
+        self.assertNotIn("Private resume",self.c.execute("SELECT packet FROM nl_saved").fetchone()[0])
+        self.assertEqual(asyncio.run(b.prepare(b.Choice(key=row["key"]))),draft)
+
+    def test_private_batch_skips_expired_and_adheres_to_user_choices(self):
+        day=b.datetime.now(b.ZoneInfo("America/Indiana/Indianapolis")).date()
+        recent={**JOB,"checked":str(day)}
+        b.ingest(self.c,{**FEED,"jobs":[recent,{**recent,"state":"closed","id":"closed","title":"Other"},
+                     {**recent,"id":"old","title":"Old","checked":str(day-b.timedelta(days=8))},
+                     {**recent,"id":"past","title":"Past","deadline":str(day-b.timedelta(days=1))}]})
+        b.save(self.c,b.Choice(key="crew|lodge|a, ut",job={"title":"Crew","company":"Lodge"},status="No"))
+        with patch.object(b,"filler",AsyncMock()) as render:
+            self.assertEqual(asyncio.run(b.prepare_selected(self.c,"past,sample,closed,old")),0)
+            render.assert_not_called()
+            self.assertEqual(b.workspace()["saved"][0]["status"],"No")

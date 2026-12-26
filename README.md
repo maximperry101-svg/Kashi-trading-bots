@@ -50,3 +50,10 @@ runs once per batch, skips existing submitted roles and encrypts the private
 job details and receipt on the database volume. No mailbox credentials are used.
 A suggested reminder falls three weekdays after receipt, without holiday adjustments.
 It never sends a message. No Gmail content or import belongs in a feed or repository.
+
+To prepare a private batch, set NL_PREPARE_IDS on the Company service to up to ten
+comma-separated regional listing IDs. An empty value disables this step. The running
+worker sends each selected current listing to the existing private Filler endpoint.
+It leaves existing decisions and packets untouched, skips retired or old listings,
+and records each successful draft once. Review flagged qualifications and lodging
+before using a draft. This does not contact employers, access Gmail or submit forms.
