@@ -165,7 +165,9 @@ async def sync_once():
                     c.rollback()
                     err=type(exc).__name__
                     nl._source_record(c,kind,"error",0,err)
-                    store.fail(c,task,err)
+                    if store.fail(c,task,err)=="failed":
+                        # Back off for five minutes after an exhausted check.
+                        store.set_state(c,"run_"+kind,str(time.time()-(300 if kind=="regional" else 1500)))
             store.heartbeat(c,"newlife","recruiter","waiting")
             c.execute("DELETE FROM nl_tasks WHERE kind IN ('regional','filler') AND status IN ('done','failed') AND updated_at<?",
                       ((datetime.now(timezone.utc)-timedelta(days=14)).isoformat(),))
@@ -221,7 +223,7 @@ async def login(body: Login):
             cur=c.execute("INSERT OR IGNORE INTO nl_state VALUES(?,?)", ("paired:"+digest,store.now()))
             c.commit()
             allowed=cur.rowcount==1
-    elif len(code)>=8:
+    elif 8<=len(code)<=256:
         allowed=(await filler("POST","check",{"code":code})).get("ok") is True
     if not allowed: raise HTTPException(401,"Invalid or already used. Use your Filler worker token to sign in again.")
     return {"session":store.sign_session(secret,ttl=30*86400)}
@@ -236,7 +238,8 @@ def workspace():
                           "has_packet":bool(r["packet"]), "submitted":r["submitted"]})
         previous=[dict(r) for r in c.execute("""SELECT j.title,j.company,j.location,j.url,a.draft,a.status FROM nl_apps a
                                   JOIN nl_jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC LIMIT 50""")]
-        return {"saved":saved,"legacy":previous,"answers":nl.ANSWERS,"engine":store.get_state(c,"engine","running")}
+        return {"saved":saved,"legacy":previous,"answers":nl.ANSWERS,"engine":store.get_state(c,"engine","running"),
+                "budget":json.loads(os.getenv("NL_BUDGET_JSON") or "{}")}
 
 
 @private.get("/profile")
