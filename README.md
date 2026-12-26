@@ -41,3 +41,12 @@ The volume retains up to 120 rows plus per-ID timestamps so a delayed download
 can't reopen a closed job. The public Company /api/new-life/board regional object
 is the combined source. The two update files are independent and polled every
 ten minutes. A malformed file is retried while valid sources continue to load.
+
+The optional NL_TRACKER_IMPORT variable accepts a private JSON array of previously
+confirmed applications or unsent external drafts. Each record has title, company,
+location, at (timestamp including offset) and status. Applied requires a receipt
+description. Draft requires a subject. Only use verified records. The importer
+runs once per batch, skips existing submitted roles and encrypts the private
+job details and receipt on the database volume. No mailbox credentials are used.
+A suggested reminder falls three weekdays after receipt, without holiday adjustments.
+It never sends a message. No Gmail content or import belongs in a feed or repository.

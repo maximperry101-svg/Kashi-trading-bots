@@ -99,3 +99,23 @@ class Board(unittest.TestCase):
             asyncio.run(b.sync_once())
             asyncio.run(b.sync_once())
             self.assertEqual(fetch.await_count,1)
+    def test_private_tracking_does_not_leak_or_reset(self):
+        receipt={"company":"Example Hotel","location":"Town, OH","title":"Stocker","at":"2025-07-05T13:45:00Z","status":"Applied","receipt":"Private email"}
+        draft={**receipt,"title":"Guide","status":"Draft","subject":"Guide application"}
+        data=json.dumps([receipt,draft])
+        self.assertEqual(b.import_tracking(self.c,data),2)
+        self.assertEqual(b.import_tracking(self.c,data),0)
+        self.assertNotIn("Example Hotel",json.dumps(b.board()))
+        self.assertNotIn("Private email",str(self.c.execute("SELECT receipt FROM nl_saved").fetchall()))
+        records={r["status"]:r for r in b.workspace()["saved"]}
+        self.assertEqual(records["Applied"]["follow_up"],"2025-07-09")
+        self.assertIsNone(records["Draft"]["submitted"])
+        self.assertEqual(records["Draft"]["job"]["draft_subject"],"Guide application")
+        b.save(self.c,b.Choice(job=receipt,key=records["Applied"]["key"],status="Maybe"))
+        self.assertEqual(b.workspace()["saved"][0]["status"],"Applied")
+        self.assertEqual(b.import_tracking(self.c,json.dumps([receipt])),0)
+    def test_bad_import_rolls_back(self):
+        d={"title":"Crew","company":"Example","location":"City","at":"2025-05-01T12:23:32Z","status":"Applied","receipt":"Received"}
+        with self.assertRaises(ValueError):
+            b.import_tracking(self.c,json.dumps([d,{**d,"title":"Crew 2","receipt":""}]))
+        self.assertFalse(b.workspace()["saved"])

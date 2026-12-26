@@ -8,6 +8,7 @@ import re
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,13 +22,13 @@ FINDER = "https://new-life-finder-production.up.railway.app/"
 FILLER = "https://newlifefiller-production.up.railway.app"
 FEED = "https://raw.githubusercontent.com/maximperry101-svg/New-life-finder/regional-feed/openings.json"
 REGIONS = {"MW", "TX", "SE", "NE", "RM", "PAC", "AK"}
-PUBLIC_FIELDS = set(("id region title employer location url source checked state pay housing terms requirements "
+PUBLIC_FIELDS = set(("id region title employer location url source checked state pay annual_pay housing terms requirements lodging_mode payroll "
                      "full_time permanent training payroll_rent specialty hours rent fees parking start deadline end housing_url").split())
 router = APIRouter()
 private = APIRouter(prefix="/api/new-life/owner", dependencies=[Depends(nl.require_owner)])
 sync_lock = asyncio.Lock()
 # Version keys ensure the first import and authenticated packet check run on upgrade.
-CLOCKS = {"regional":"run_regional_incremental","filler":"run_filler_packet_v2"}
+CLOCKS = {"regional":"run_regional_lodging","filler":"run_filler_travel"}
 
 
 def db():
@@ -45,6 +46,52 @@ def seal(data):
 
 def unseal(data):
     return json.loads(store._fernet().decrypt(data.encode())) if data else None
+
+
+def follow_up(submitted):
+    if not submitted:return None
+    day=datetime.fromisoformat(submitted).astimezone(ZoneInfo("America/Indiana/Indianapolis")).date()
+    count=0
+    while count<3:
+        day+=timedelta(days=1)
+        if day.weekday()<5:count+=1
+    return day.isoformat()
+
+
+def import_tracking(c, raw):
+    """Idempotent import of owner records. Never put private tracking in nl_jobs."""
+    if not raw:return 0
+    key="tracker_import:"+hashlib.sha256(raw.encode()).hexdigest()
+    if store.get_state(c,key):return 0
+    items=json.loads(raw)
+    if not isinstance(items,list) or len(items)>100:raise ValueError("invalid tracker import")
+    saved=0
+    with c:
+        for r in items:
+            j={k:str(r.get(k) or "").strip()[:300] for k in ("title","company","location")}
+            if not j["title"] or not j["company"]:raise ValueError("missing role")
+            status=r["status"]
+            if status not in ("Draft","Applied"):raise ValueError("invalid status")
+            at=datetime.fromisoformat(r["at"])
+            if not at.tzinfo or at>datetime.now(timezone.utc)+timedelta(minutes=5):
+                raise ValueError("bad receipt date")
+            ts=at.astimezone(timezone.utc).isoformat()
+            confirmed=status=="Applied"
+            if confirmed and not str(r.get("receipt") or "").strip():raise ValueError("receipt required")
+            job_key="|".join(v.lower() for v in j.values())[:590]
+            j.update(key=job_key,external="receipt" if confirmed else "email draft")
+            if not confirmed:j["draft_subject"]=str(r["subject"])[:200]
+            prev=c.execute("SELECT * FROM nl_saved WHERE k=?",(job_key,)).fetchone()
+            if prev and (not confirmed or prev["submitted"]):continue
+            if prev and prev["decision"] in ("Interview","Offer","Rejected"):status=prev["decision"]
+            c.execute("""INSERT INTO nl_saved(k,decision,job,updated,submitted,receipt,prepared)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET decision=excluded.decision,
+                submitted=excluded.submitted,receipt=excluded.receipt,updated=excluded.updated""",
+                (job_key,status,seal(j),ts,ts if confirmed else None,
+                 seal(str(r["receipt"])[:300]) if confirmed else None,None if confirmed else ts))
+            saved+=1
+        c.execute("INSERT OR IGNORE INTO nl_state VALUES(?,?)",(key,store.now()))
+    return saved
 
 
 async def filler(method, path, data=None):
@@ -226,6 +273,12 @@ async def sync_once():
 
 async def loop():
     # Deliberately independent of company AI, trading and collaboration cycles.
+    try:
+        with closing(db()) as c:
+            count=import_tracking(c,os.getenv("NL_TRACKER_IMPORT"))
+            if count:print("New Life tracker imported",count,flush=True)
+    except Exception as exc:
+        print("New Life tracker import failed:",type(exc).__name__,flush=True)
     while True:
         try:
             await sync_once()
@@ -285,6 +338,7 @@ def workspace():
         saved=[]
         for r in c.execute("SELECT * FROM nl_saved ORDER BY updated DESC"):
             saved.append({"key":r["k"],"status":r["decision"],"date":r["updated"],"job":unseal(r["job"]),
+                          "follow_up":follow_up(r["submitted"]) if r["decision"]=="Applied" else None,
                           "has_packet":bool(r["packet"]), "submitted":r["submitted"]})
         previous=[dict(r) for r in c.execute("""SELECT j.title,j.company,j.location,j.url,a.draft,a.status FROM nl_apps a
                                   JOIN nl_jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC LIMIT 50""")]
@@ -351,6 +405,11 @@ def save(c, b, packet=None):
             raise HTTPException(409,"Application limit reached. Review existing applications first.")
         submitted,receipt=t,seal(b.confirmation.strip())
     status=row["decision"] if packet and row and (submitted or row["decision"] in ("Interview","Offer","Rejected")) else b.status
+    if submitted and status in ("New","Saved","Draft","Maybe"):status="Applied"
+    if row and not submitted:
+        old=unseal(row["job"])
+        if old.get("draft_subject"):
+            b.job.update(external="email draft",draft_subject=old["draft_subject"])
     c.execute("""INSERT INTO nl_saved VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET
           decision=excluded.decision,job=excluded.job,packet=coalesce(excluded.packet,nl_saved.packet),
           updated=excluded.updated,submitted=excluded.submitted,receipt=excluded.receipt,prepared=coalesce(excluded.prepared,nl_saved.prepared)""",
@@ -376,6 +435,7 @@ async def prepare(body: Choice):
         p=await current_profile(c)
         data={k:str(body.job.get(k) or "")[:300] for k in ("title","company","location")}
         data["description"]=str(body.job.get("description") or "")[:16000]
+        data["remote"]=body.job.get("remote") is True
         packet=await filler("POST","packet",{**data,"profile":p})
         if not packet.get("resume") or not packet.get("letter"):
             raise HTTPException(502,"Incomplete Filler response.")
