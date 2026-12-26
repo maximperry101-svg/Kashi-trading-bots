@@ -26,6 +26,8 @@ PUBLIC_FIELDS = set(("id region title employer location url source checked state
 router = APIRouter()
 private = APIRouter(prefix="/api/new-life/owner", dependencies=[Depends(nl.require_owner)])
 sync_lock = asyncio.Lock()
+# Version keys ensure the first import and authenticated packet check run on upgrade.
+CLOCKS = {"regional":"run_regional_incremental","filler":"run_filler_packet_v2"}
 
 
 def db():
@@ -186,7 +188,7 @@ async def sync_once():
                 return
             store.recover_stale(c)
             for kind,seconds in (("regional",600),("filler",1800)):
-                clock="run_"+kind+("_incremental" if kind=="regional" else "")
+                clock=CLOCKS[kind]
                 last=store.get_state(c,clock,"0")
                 if time.time()-float(last)>=seconds:
                     if store.enqueue(c,kind,dedupe_key="board:"+kind):
@@ -214,7 +216,7 @@ async def sync_once():
                     nl._source_record(c,kind,"error",0,err)
                     if store.fail(c,task,err)=="failed":
                         # Back off for five minutes after an exhausted check.
-                        clock="run_"+kind+("_incremental" if kind=="regional" else "")
+                        clock=CLOCKS[kind]
                         store.set_state(c,clock,str(time.time()-(300 if kind=="regional" else 1500)))
             store.heartbeat(c,"newlife","recruiter","waiting")
             c.execute("DELETE FROM nl_tasks WHERE kind IN ('regional','filler') AND status IN ('done','failed') AND updated_at<?",
@@ -314,7 +316,7 @@ def control(body: dict):
         raise HTTPException(400,"Choose running or paused")
     with closing(db()) as c:
         store.set_state(c,"engine",body["action"])
-        if body["action"]=="running": store.set_state(c,"run_regional","0")
+        if body["action"]=="running": store.set_state(c,CLOCKS["regional"],"0")
     return {"engine":body["action"]}
 
 

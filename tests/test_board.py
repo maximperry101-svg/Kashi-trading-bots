@@ -88,3 +88,14 @@ class Board(unittest.TestCase):
             asyncio.run(b.sync_once())
         self.assertEqual(len(b.board()["regional"]["jobs"]),1)
         self.assertEqual(self.c.execute("SELECT status FROM nl_tasks WHERE kind='regional'").fetchone()[0],"queued")
+    def test_resume_refetches_before_cadence(self):
+        store.set_state(self.c,b.CLOCKS["regional"],str(time.time()))
+        path="/api/new-life/owner/engine"
+        with patch.object(b,"fetch_feed",AsyncMock(return_value={"openings":FEED})) as fetch,patch.object(b,"check_filler",AsyncMock()):
+            self.client.post(path,json={"action":"paused"},headers=self.auth)
+            asyncio.run(b.sync_once())
+            self.assertEqual(fetch.await_count,0)
+            self.client.post(path,json={"action":"running"},headers=self.auth)
+            asyncio.run(b.sync_once())
+            asyncio.run(b.sync_once())
+            self.assertEqual(fetch.await_count,1)
