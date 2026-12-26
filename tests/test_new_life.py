@@ -45,5 +45,15 @@ class NewLifeScoringTests(unittest.TestCase):
         self.assertEqual(job["location"], "USA")
         self.assertEqual(job["employment_type"], "Full-time")
 
+    def test_jobicy_preserves_housing_and_relocation_signals(self):
+        job = _jobicy_record({
+            "id": 3, "jobTitle": "Resort Maintenance Technician",
+            "companyName": "Example Resort", "jobGeo": ["Colorado"],
+            "jobType": ["Full-time"],
+            "jobDescription": "Staff housing provided. Relocation assistance available."
+        })
+        self.assertTrue(job["housing"])
+        self.assertTrue(job["relocation"])
+
 if __name__ == "__main__":
     unittest.main()
