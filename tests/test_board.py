@@ -151,3 +151,19 @@ class Board(unittest.TestCase):
             self.assertEqual(asyncio.run(b.prepare_selected(self.c,"past,sample,closed,old")),0)
             render.assert_not_called()
             self.assertEqual(b.workspace()["saved"][0]["status"],"No")
+
+    def test_private_question_helper_does_not_store_or_leak_answers(self):
+        p={'applicant':{'first_name':'PrivateExample'},'resume':{'skills':['Painting']}}
+        store.save_private_profile(self.c,p)
+        path='/api/new-life/owner/answer'
+        body={'job':{'title':'Painter','company':'Example'},'question':'First name'}
+        self.assertEqual(self.client.post(path,json=body).status_code,401)
+        with patch.object(b,'filler',AsyncMock(return_value={'status':'matched','value':'PrivateExample'})) as call:
+            r=self.client.post(path,headers=self.auth,json=body)
+            self.assertEqual(r.json(),{'status':'matched','value':'PrivateExample'})
+            self.assertEqual(call.await_args.args[:2],('POST','answer'))
+            self.assertEqual(call.await_args.args[2]['profile'],p)
+        with patch.object(b,'filler',AsyncMock(return_value={'status':'sensitive','value':'must not expose'})):
+            self.assertEqual(self.client.post(path,headers=self.auth,json=body).json(),{'status':'sensitive','value':None})
+        self.assertEqual(self.c.execute('SELECT count(*) FROM nl_saved').fetchone()[0],0)
+        self.assertNotIn('PrivateExample',self.client.get('/api/new-life/board').text)
